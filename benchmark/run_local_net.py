@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tontester.install import Install
-from tontester.network import Network, StartOptions
+from tontester.network import LiteserverEndpoint, Network, StartOptions
 from tontester.zerostate import ExternalBasechainState, SimplexConsensusConfig
 
 l = logging.getLogger("local-net")
@@ -229,9 +229,14 @@ def _load_bench_state(
         if len(encoded) != 64:
             raise ValueError(f"{path}: field {name!r} must contain exactly 32 bytes of hex")
         try:
-            return bytes.fromhex(encoded)
+            decoded = bytes.fromhex(encoded)
         except ValueError as error:
             raise ValueError(f"{path}: field {name!r} is not hexadecimal") from error
+        # bytes.fromhex() ignores ASCII whitespace, so checking the source-text length above is
+        # necessary but not sufficient to guarantee a 256-bit hash.
+        if len(decoded) != 32:
+            raise ValueError(f"{path}: field {name!r} must contain exactly 32 bytes of hex")
+        return decoded
 
     total_balance_text = string_field("total_balance")
     try:
@@ -549,8 +554,16 @@ def validate_args(args: argparse.Namespace) -> LocalNetConfig:
     if exporter_base + validators + collators - 1 > 65_535:
         raise ValueError("exporter port range exceeds 65535")
     # One DHT address followed by three addresses for every full node.
-    if port_base + 1 + 3 * (validators + collators) > 65_535:
+    node_port_first = port_base + 1
+    node_port_last = port_base + 1 + 3 * (validators + collators)
+    if node_port_last > 65_535:
         raise ValueError("ADNL/liteserver/console port range exceeds 65535")
+    exporter_port_last = exporter_base + validators + collators - 1
+    if max(node_port_first, exporter_base) <= min(node_port_last, exporter_port_last):
+        raise ValueError(
+            "exporter port range overlaps the DHT/ADNL/liteserver/console port range: "
+            f"{exporter_base}-{exporter_port_last} vs {node_port_first}-{node_port_last}"
+        )
 
     state: Path | None = None
     state_dir: Path | None = None
@@ -575,10 +588,15 @@ def validate_args(args: argparse.Namespace) -> LocalNetConfig:
 
     messages_per_chunk = 0
     if rate > 0:
-        reserved_messages = rate * (chunk_s + 5)
-        if not math.isfinite(reserved_messages) or reserved_messages > sys.maxsize - 100:
+        # Keep this byte-for-byte equivalent to bench-spam's non-negative
+        # static_cast<uint64>(rate * duration + 0.5). Warmup is part of duration and only changes
+        # the measurement window; it does not consume another set of wallets.
+        rounded_messages = rate * chunk_s + 0.5
+        if not math.isfinite(rounded_messages) or rounded_messages > sys.maxsize:
             raise ValueError("--rate and --chunk-s produce an unrepresentable chunk size")
-        messages_per_chunk = int(reserved_messages) + 100
+        messages_per_chunk = int(rounded_messages)
+        if messages_per_chunk == 0:
+            raise ValueError("--rate and --chunk-s round to zero messages per chunk")
     if total_wallets is not None and total_wallets < messages_per_chunk:
         raise ValueError(
             f"bench state has {total_wallets} wallets, fewer than one load chunk "
@@ -675,6 +693,45 @@ async def run_checked(cmd: list[str], *, description: str) -> None:
         raise RuntimeError(f"{description} failed with exit code {return_code}")
 
 
+def _bench_spam_command(
+    config: LocalNetConfig,
+    endpoint: LiteserverEndpoint,
+    *,
+    chunk: int,
+    offset: int,
+) -> list[str]:
+    """Build one load command whose complete output stays inside the leased net directory."""
+
+    stem = f"chunk-{chunk:03d}"
+    spam_dir = config.net_dir / "spam"
+    assert config.state is not None
+    return [
+        str(config.build / "benchmark/bench-spam"),
+        "--manifest",
+        str(config.state),
+        "--contracts-dir",
+        str(config.repo / "benchmark/contracts"),
+        "--liteserver",
+        f"{endpoint.host}:{endpoint.port}",
+        "--liteserver-pubkey-b64",
+        endpoint.pubkey_b64,
+        "--rate",
+        str(config.rate),
+        "--duration",
+        str(config.chunk_s),
+        "--warmup",
+        "5",
+        "--wallet-offset",
+        str(offset),
+        "--track-sample",
+        "0.02",
+        "--out",
+        str(spam_dir / f"{stem}.json"),
+        "--blocks-csv",
+        str(spam_dir / f"{stem}-blocks.csv"),
+    ]
+
+
 async def _run_local_net(config: LocalNetConfig) -> int:
     install = Install(config.build, config.repo)
     install.tonlibjson.client_set_verbosity_level(1)
@@ -765,7 +822,6 @@ async def _run_local_net(config: LocalNetConfig) -> int:
             offset, chunk = 0, 0
             while offset + config.messages_per_chunk <= config.total_wallets:
                 chunk += 1
-                output = spam_dir / f"chunk-{chunk:03d}.json"
                 l.info(
                     "chunk %d: offset=%d rate=%s for %ss",
                     chunk,
@@ -774,29 +830,7 @@ async def _run_local_net(config: LocalNetConfig) -> int:
                     config.chunk_s,
                 )
                 await run_checked(
-                    [
-                        str(config.build / "benchmark/bench-spam"),
-                        "--manifest",
-                        str(config.state),
-                        "--contracts-dir",
-                        str(config.repo / "benchmark/contracts"),
-                        "--liteserver",
-                        f"{endpoint.host}:{endpoint.port}",
-                        "--liteserver-pubkey-b64",
-                        endpoint.pubkey_b64,
-                        "--rate",
-                        str(config.rate),
-                        "--duration",
-                        str(config.chunk_s),
-                        "--warmup",
-                        "5",
-                        "--wallet-offset",
-                        str(offset),
-                        "--track-sample",
-                        "0.02",
-                        "--out",
-                        str(output),
-                    ],
+                    _bench_spam_command(config, endpoint, chunk=chunk, offset=offset),
                     description=f"message-load chunk {chunk}",
                 )
                 offset += config.messages_per_chunk

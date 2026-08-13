@@ -1,5 +1,6 @@
 import asyncio
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +24,8 @@ def _fake_build(repo: Path) -> Path:
         build / "validator-engine/validator-engine",
         build / "dht-server/dht-server",
         build / "crypto/create-state",
+        build / "benchmark/bench-state-gen",
+        build / "benchmark/bench-spam",
     )
     for executable in executables:
         executable.parent.mkdir(parents=True, exist_ok=True)
@@ -32,7 +35,26 @@ def _fake_build(repo: Path) -> Path:
     tonlib = build / "tonlib" / tonlib_name
     tonlib.parent.mkdir(parents=True)
     tonlib.write_text("fake\n")
+    (repo / "benchmark/contracts").mkdir(parents=True)
     return build
+
+
+def _fake_state(directory: Path, *, total_wallets: int) -> Path:
+    directory.mkdir()
+    (directory / "celldb").mkdir()
+    manifest = directory / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "root_hash_hex": "11" * 32,
+                "file_hash_hex": "22" * 32,
+                "total_balance": "0",
+                "gen_utime": 0,
+                "num_v5": total_wallets,
+            }
+        )
+    )
+    return manifest
 
 
 def test_one_validator_defaults_to_one_shard_validator(tmp_path: Path) -> None:
@@ -56,6 +78,135 @@ def test_one_validator_defaults_to_one_shard_validator(tmp_path: Path) -> None:
 
     assert config.validators == 1
     assert config.shard_validators == 1
+
+
+def test_message_chunk_matches_bench_spam_target_and_exact_wallet_pool(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    build = _fake_build(repo)
+    state = _fake_state(tmp_path / "state", total_wallets=2_400)
+
+    config = run_local_net.validate_args(
+        run_local_net.build_parser().parse_args(
+            [
+                "--repo",
+                str(repo),
+                "--build",
+                str(build),
+                "--state",
+                str(state),
+                "--net-dir",
+                str(tmp_path / "net"),
+                "--validators",
+                "1",
+                "--rate",
+                "20",
+                "--chunk-s",
+                "120",
+            ]
+        )
+    )
+
+    assert config.messages_per_chunk == 2_400
+
+
+def test_sub_message_chunk_is_rejected(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    build = _fake_build(repo)
+    state = _fake_state(tmp_path / "state", total_wallets=1)
+    args = run_local_net.build_parser().parse_args(
+        [
+            "--repo",
+            str(repo),
+            "--build",
+            str(build),
+            "--state",
+            str(state),
+            "--net-dir",
+            str(tmp_path / "net"),
+            "--rate",
+            "0.1",
+            "--chunk-s",
+            "1",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="round to zero messages"):
+        run_local_net.validate_args(args)
+
+
+def test_exporter_ports_must_not_overlap_node_ports(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    build = _fake_build(repo)
+    net_dir = tmp_path / "net"
+    args = run_local_net.build_parser().parse_args(
+        [
+            "--repo",
+            str(repo),
+            "--build",
+            str(build),
+            "--net-dir",
+            str(net_dir),
+            "--validators",
+            "1",
+            "--port-base",
+            "2000",
+            "--exporter-base",
+            "2001",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="exporter port range overlaps"):
+        run_local_net.validate_args(args)
+    assert not net_dir.exists()
+
+
+def test_manifest_hash_must_decode_to_exactly_32_bytes(tmp_path: Path) -> None:
+    manifest = _fake_state(tmp_path / "state", total_wallets=1)
+    value = json.loads(manifest.read_text())
+    value["root_hash_hex"] = "11" * 31 + "  "  # 64 characters, but fromhex decodes 31 bytes.
+    manifest.write_text(json.dumps(value))
+
+    with pytest.raises(ValueError, match="exactly 32 bytes"):
+        run_local_net._load_bench_state(manifest)
+
+
+def test_bench_spam_outputs_stay_in_net_directory(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    build = _fake_build(repo)
+    state = _fake_state(tmp_path / "state", total_wallets=2_400)
+    config = run_local_net.validate_args(
+        run_local_net.build_parser().parse_args(
+            [
+                "--repo",
+                str(repo),
+                "--build",
+                str(build),
+                "--state",
+                str(state),
+                "--net-dir",
+                str(tmp_path / "net"),
+                "--rate",
+                "20",
+                "--chunk-s",
+                "120",
+            ]
+        )
+    )
+    endpoint = run_local_net.LiteserverEndpoint("127.0.0.1", 2003, "public-key")
+
+    command = run_local_net._bench_spam_command(config, endpoint, chunk=7, offset=14_400)
+
+    output = Path(command[command.index("--out") + 1])
+    blocks_csv = Path(command[command.index("--blocks-csv") + 1])
+    assert output == config.net_dir / "spam/chunk-007.json"
+    assert blocks_csv == config.net_dir / "spam/chunk-007-blocks.csv"
+    assert output.is_absolute()
+    assert blocks_csv.is_absolute()
+    assert command[command.index("--wallet-offset") + 1] == "14400"
 
 
 @pytest.mark.parametrize("rate", ["nan", "inf", "-1"])
