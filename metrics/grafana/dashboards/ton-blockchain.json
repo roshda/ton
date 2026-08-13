@@ -45,6 +45,24 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
+      },
+      {
+        "name": "Runs",
+        "enable": true,
+        "hide": false,
+        "iconColor": "light-purple",
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "target": {
+          "type": "tags",
+          "matchAny": false,
+          "tags": [
+            "ton-run"
+          ],
+          "limit": 100
+        }
       }
     ]
   },
@@ -60,6 +78,16 @@
       "keepTime": true,
       "icon": "external link",
       "targetBlank": false
+    },
+    {
+      "title": "Session logs (devnet)",
+      "type": "link",
+      "icon": "external link",
+      "targetBlank": true,
+      "includeVars": false,
+      "keepTime": false,
+      "url": "http://devnet-01.toncenter.com:8000/?start=${__from:date:iso}&end=${__to:date:iso}",
+      "tooltip": "Log-based per-run explorer for the devnet; opens with this dashboard's time range."
     }
   ],
   "templating": {
@@ -236,11 +264,11 @@
     {
       "id": 60,
       "type": "table",
-      "title": "Collation summary (5m) \u2014 ${chain:text}",
+      "title": "Collation summary (5m) \u2014 Masterchain",
       "gridPos": {
         "x": 0,
         "y": 1,
-        "w": 24,
+        "w": 12,
         "h": 5
       },
       "datasource": {
@@ -354,7 +382,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"collate\",chain=\"master\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -366,7 +394,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"collate\",chain=\"master\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -378,7 +406,7 @@
         },
         {
           "refId": "C",
-          "expr": "topk by (clock) (1, max by (clock, job, instance) (ton_block_processing_duration_recent_max_seconds{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=~\"elapsed|real|cpu\"}))",
+          "expr": "topk by (clock) (1, max by (clock, job, instance) (ton_block_processing_duration_recent_max_seconds{job=~\"$job\",operation=\"collate\",chain=\"master\",result=\"ok\",clock=~\"elapsed|real|cpu\"}))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -391,7 +419,207 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "Successful collation latency in one compact view. p50 and p95 are event quantiles pooled across all rotating collators over a fixed five-minute window; they are not quantiles of node averages. Recent max is an exact per-attempt maximum retained for roughly 10\u201320 minutes, and max owner names the responsible node. End-to-end includes all pacing and waits, timed wall is measured active wall time, and CPU is process execution time.",
+      "description": "Successful collation latency for the masterchain in one compact view. This panel is pinned to chain=master and deliberately ignores the Chain selector, so both chains stay visible at a glance; Chain still drives the phase stacks below it and every collapsed diagnostic row. p50 and p95 are event quantiles pooled across all rotating collators over a fixed five-minute window; they are not quantiles of node averages. Recent max is an exact per-attempt maximum retained for roughly 10\u201320 minutes, and max owner names the responsible node. End-to-end includes all pacing and waits, timed wall is measured active wall time, and CPU is process execution time. The population is job-wide because collators rotate, so this intentionally ignores Instance.",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {},
+            "indexByName": {}
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__name__": true,
+              "job": true,
+              "node": true
+            },
+            "renameByName": {
+              "Value #A": "p50",
+              "Value #B": "p95",
+              "Value #C": "recent max",
+              "clock": "Clock",
+              "instance": "max owner"
+            },
+            "indexByName": {
+              "clock": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "instance": 4
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 65,
+      "type": "table",
+      "title": "Collation summary (5m) \u2014 Shardchain",
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false,
+            "inspect": false
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p50"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p95"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "recent max"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Clock"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "elapsed": {
+                        "text": "End-to-end",
+                        "index": 0
+                      },
+                      "real": {
+                        "text": "Timed wall",
+                        "index": 1
+                      },
+                      "cpu": {
+                        "text": "CPU",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        },
+        "sortBy": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"collate\",chain=\"shard\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"collate\",chain=\"shard\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "topk by (clock) (1, max by (clock, job, instance) (ton_block_processing_duration_recent_max_seconds{job=~\"$job\",operation=\"collate\",chain=\"shard\",result=\"ok\",clock=~\"elapsed|real|cpu\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "pluginVersion": "12.0.0",
+      "transparent": false,
+      "description": "Successful collation latency for the shardchain in one compact view. This panel is pinned to chain=shard and deliberately ignores the Chain selector, so both chains stay visible at a glance; Chain still drives the phase stacks below it and every collapsed diagnostic row. p50 and p95 are event quantiles pooled across all rotating collators over a fixed five-minute window; they are not quantiles of node averages. Recent max is an exact per-attempt maximum retained for roughly 10\u201320 minutes, and max owner names the responsible node. End-to-end includes all pacing and waits, timed wall is measured active wall time, and CPU is process execution time. The population is job-wide because collators rotate, so this intentionally ignores Instance.",
       "transformations": [
         {
           "id": "organize",
@@ -436,11 +664,11 @@
     {
       "id": 61,
       "type": "table",
-      "title": "Validation summary (5m) \u2014 ${chain:text}",
+      "title": "Validation summary (5m) \u2014 Masterchain",
       "gridPos": {
         "x": 0,
         "y": 6,
-        "w": 24,
+        "w": 12,
         "h": 5
       },
       "datasource": {
@@ -554,7 +782,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"validate\",chain=~\"${chain:raw}\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "expr": "histogram_quantile(0.5, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"validate\",chain=\"master\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -566,7 +794,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"validate\",chain=~\"${chain:raw}\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"validate\",chain=\"master\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -578,7 +806,7 @@
         },
         {
           "refId": "C",
-          "expr": "topk by (clock) (1, max by (clock, job, instance) (ton_block_processing_duration_recent_max_seconds{job=~\"$job\",operation=\"validate\",chain=~\"${chain:raw}\",result=\"ok\",clock=~\"elapsed|real|cpu\"}))",
+          "expr": "topk by (clock) (1, max by (clock, job, instance) (ton_block_processing_duration_recent_max_seconds{job=~\"$job\",operation=\"validate\",chain=\"master\",result=\"ok\",clock=~\"elapsed|real|cpu\"}))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -591,7 +819,207 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "Successful validation latency in the same shape as collation. p50 and p95 are event quantiles pooled across validators over a fixed five-minute window. Recent max is an exact retained observation and max owner names its validator. Compare end-to-end, timed wall and CPU to separate untimed waiting, blocking or descheduling, and computation. Validation phase timers can overlap, so their detailed diagnostic panel remains unstacked.",
+      "description": "Successful validation latency for the masterchain, in the same shape as collation. This panel is pinned to chain=master and deliberately ignores the Chain selector, so both chains stay visible at a glance; Chain still drives the phase stacks below it and every collapsed diagnostic row. p50 and p95 are event quantiles pooled across the validators of the selected job over a fixed five-minute window. Recent max is an exact retained observation and max owner names its validator. Compare end-to-end, timed wall and CPU to separate untimed waiting, blocking or descheduling, and computation. Validation phase timers can overlap, so their detailed diagnostic panel remains unstacked. Instance is intentionally ignored.",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {},
+            "indexByName": {}
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "__name__": true,
+              "job": true,
+              "node": true
+            },
+            "renameByName": {
+              "Value #A": "p50",
+              "Value #B": "p95",
+              "Value #C": "recent max",
+              "clock": "Clock",
+              "instance": "max owner"
+            },
+            "indexByName": {
+              "clock": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "instance": 4
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 66,
+      "type": "table",
+      "title": "Validation summary (5m) \u2014 Shardchain",
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 12,
+        "h": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false,
+            "inspect": false
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p50"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "p95"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "recent max"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Clock"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "elapsed": {
+                        "text": "End-to-end",
+                        "index": 0
+                      },
+                      "real": {
+                        "text": "Timed wall",
+                        "index": 1
+                      },
+                      "cpu": {
+                        "text": "CPU",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        },
+        "sortBy": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"validate\",chain=\"shard\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (clock, le) (rate(ton_block_processing_duration_seconds_bucket{job=~\"$job\",operation=\"validate\",chain=\"shard\",result=\"ok\",clock=~\"elapsed|real|cpu\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "C",
+          "expr": "topk by (clock) (1, max by (clock, job, instance) (ton_block_processing_duration_recent_max_seconds{job=~\"$job\",operation=\"validate\",chain=\"shard\",result=\"ok\",clock=~\"elapsed|real|cpu\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "pluginVersion": "12.0.0",
+      "transparent": false,
+      "description": "Successful validation latency for the shardchain, in the same shape as collation. This panel is pinned to chain=shard and deliberately ignores the Chain selector, so both chains stay visible at a glance; Chain still drives the phase stacks below it and every collapsed diagnostic row. p50 and p95 are event quantiles pooled across the validators of the selected job over a fixed five-minute window. Recent max is an exact retained observation and max owner names its validator. Compare end-to-end, timed wall and CPU to separate untimed waiting, blocking or descheduling, and computation. Validation phase timers can overlap, so their detailed diagnostic panel remains unstacked. Instance is intentionally ignored.",
       "transformations": [
         {
           "id": "organize",
@@ -1225,11 +1653,11 @@
     {
       "id": 64,
       "type": "timeseries",
-      "title": "Slot timeline \u2014 zero is slot start \u2014 ${chain:text}",
+      "title": "Slot timeline \u2014 zero is slot start \u2014 Masterchain",
       "gridPos": {
         "x": 0,
         "y": 30,
-        "w": 24,
+        "w": 12,
         "h": 8
       },
       "datasource": {
@@ -1372,7 +1800,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=~\"${chain:raw}\",side=\"after\",mark=~\"collate_start|collate_finish|validation_finish|finalize_cert|apply\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=~\"${chain:raw}\",side=\"before\",mark=~\"collate_start|collate_finish|validation_finish|finalize_cert|apply\"}[5m]))))",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"after\",mark=\"collate_start\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"before\",mark=\"collate_start\"}[5m]))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1380,10 +1808,58 @@
           "editorMode": "code",
           "range": true,
           "instant": false,
-          "legendFormat": "{{mark}}"
+          "legendFormat": "Collation starts"
         },
         {
           "refId": "B",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"after\",mark=\"collate_finish\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"before\",mark=\"collate_finish\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Collation finishes"
+        },
+        {
+          "refId": "C",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"after\",mark=\"validation_finish\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"before\",mark=\"validation_finish\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Validation finishes"
+        },
+        {
+          "refId": "D",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"after\",mark=\"finalize_cert\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"before\",mark=\"finalize_cert\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Certificate finalizes"
+        },
+        {
+          "refId": "E",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"after\",mark=\"apply\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"master\",side=\"before\",mark=\"apply\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Block applies"
+        },
+        {
+          "refId": "F",
           "expr": "vector(0)",
           "datasource": {
             "type": "prometheus",
@@ -1395,7 +1871,7 @@
           "legendFormat": "slot start"
         },
         {
-          "refId": "C",
+          "refId": "G",
           "expr": "vector(${slot_seconds:raw})",
           "datasource": {
             "type": "prometheus",
@@ -1409,44 +1885,244 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "The median local winning-block path on one common clock. Zero is the scheduled start of the slot being collated: negative means pipeline pre-roll, positive means after slot start, and slot end is the configured budget. The five marks tell the story from collation start through local apply without p95, mean and retained-max overlays. Expand the detailed consensus row for tails and exact outliers. This pools the rotating collator population and ignores Instance.",
-      "transformations": [
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^collate_start$",
-            "renamePattern": "Collation starts"
-          }
+      "description": "The median local winning-block path on the masterchain, on one common clock. This panel is pinned to chain=master and deliberately ignores the Chain selector, so both chains stay visible at a glance; Chain still drives the phase stacks below it and every collapsed diagnostic row. Zero is the scheduled start of the slot being collated: negative means pipeline pre-roll, positive means after slot start, and slot end is the configured budget. The five marks are listed in the order they happen and tell the story from collation start through local apply without p95, mean and retained-max overlays. Expand the detailed consensus row for tails and exact outliers. This pools the rotating collator population and ignores Instance."
+    },
+    {
+      "id": 67,
+      "type": "timeseries",
+      "title": "Slot timeline \u2014 zero is slot start \u2014 Shardchain",
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "barAlignment": 0,
+            "pointSize": 5,
+            "gradientMode": "none",
+            "spanNulls": false,
+            "insertNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "median seconds from slot start",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "axisCenteredZero": false,
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "mappings": []
         },
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^collate_finish$",
-            "renamePattern": "Collation finishes"
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "slot start"
+            },
+            "properties": [
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    3,
+                    3
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "gray",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "slot end"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              },
+              {
+                "id": "custom.stacking",
+                "value": {
+                  "group": "A",
+                  "mode": "none"
+                }
+              }
+            ]
           }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
         },
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^validation_finish$",
-            "renamePattern": "Validation finishes"
-          }
-        },
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^finalize_cert$",
-            "renamePattern": "Certificate finalizes"
-          }
-        },
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^apply$",
-            "renamePattern": "Block applies"
-          }
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
         }
-      ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"after\",mark=\"collate_start\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"before\",mark=\"collate_start\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Collation starts"
+        },
+        {
+          "refId": "B",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"after\",mark=\"collate_finish\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"before\",mark=\"collate_finish\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Collation finishes"
+        },
+        {
+          "refId": "C",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"after\",mark=\"validation_finish\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"before\",mark=\"validation_finish\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Validation finishes"
+        },
+        {
+          "refId": "D",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"after\",mark=\"finalize_cert\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"before\",mark=\"finalize_cert\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Certificate finalizes"
+        },
+        {
+          "refId": "E",
+          "expr": "(histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"after\",mark=\"apply\"}[5m])))) - (histogram_quantile(0.5, sum by (mark, le) (rate(ton_consensus_collator_slot_mark_seconds_bucket{job=~\"$job\",chain=\"shard\",side=\"before\",mark=\"apply\"}[5m]))))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Block applies"
+        },
+        {
+          "refId": "F",
+          "expr": "vector(0)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "slot start"
+        },
+        {
+          "refId": "G",
+          "expr": "vector(${slot_seconds:raw})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true,
+          "instant": false,
+          "legendFormat": "slot end"
+        }
+      ],
+      "pluginVersion": "12.0.0",
+      "transparent": false,
+      "description": "The median local winning-block path on the shardchain, on one common clock. This panel is pinned to chain=shard and deliberately ignores the Chain selector, so both chains stay visible at a glance; Chain still drives the phase stacks below it and every collapsed diagnostic row. Zero is the scheduled start of the slot being collated: negative means pipeline pre-roll, positive means after slot start, and slot end is the configured budget. The five marks are listed in the order they happen and tell the story from collation start through local apply without p95, mean and retained-max overlays. Expand the detailed consensus row for tails and exact outliers. This pools the rotating collator population and ignores Instance."
     },
     {
       "collapsed": true,

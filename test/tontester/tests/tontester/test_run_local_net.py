@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import importlib.util
 import json
 import sys
@@ -274,6 +275,115 @@ def test_existing_unmarked_net_dir_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="not owned"):
         run_local_net.NetDirectoryLease.acquire(net_dir.resolve())
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def read(self) -> bytes:
+        return json.dumps(self._payload).encode()
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+
+def _capture_annotations(
+    monkeypatch: pytest.MonkeyPatch, *, error: Exception | None = None
+) -> list[dict[str, Any]]:
+    """Record every annotation request the client makes instead of sending it."""
+    calls: list[dict[str, Any]] = []
+
+    def fake_urlopen(request: Any, timeout: float) -> _FakeResponse:
+        calls.append(
+            {
+                "url": request.full_url,
+                "method": request.get_method(),
+                "timeout": timeout,
+                "body": json.loads(request.data),
+                "auth": request.get_header("Authorization"),
+                "content_type": request.get_header("Content-type"),
+            }
+        )
+        if error is not None:
+            raise error
+        return _FakeResponse({"id": 77})
+
+    monkeypatch.setattr(run_local_net.urllib.request, "urlopen", fake_urlopen)
+    return calls
+
+
+def test_run_annotations_post_a_region_a_chunk_point_and_an_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _capture_annotations(monkeypatch)
+
+    with run_local_net.RunAnnotations.from_env({"GRAFANA_URL": "http://grafana:3000/"}) as runs:
+        runs.start("net: 8v+8sv rate=20 main@abc1234")
+        runs.point("chunk 1: rate=20")
+
+    assert [call["method"] for call in calls] == ["POST", "POST", "PATCH"]
+    assert [call["url"] for call in calls] == [
+        "http://grafana:3000/api/annotations",
+        "http://grafana:3000/api/annotations",
+        "http://grafana:3000/api/annotations/77",
+    ]
+    assert all(call["timeout"] == run_local_net._ANNOTATION_TIMEOUT_S for call in calls)
+    assert all(call["content_type"] == "application/json" for call in calls)
+    expected_auth = "Basic " + base64.b64encode(b"admin:admin").decode()
+    assert all(call["auth"] == expected_auth for call in calls)
+
+    start, chunk, end = (call["body"] for call in calls)
+    assert start["tags"] == ["ton-run"] and chunk["tags"] == ["ton-run"]
+    assert start["text"] == "net: 8v+8sv rate=20 main@abc1234"
+    assert chunk["text"] == "chunk 1: rate=20"
+    assert start["time"] <= chunk["time"] <= end["timeEnd"]
+    assert set(end) == {"timeEnd"}
+
+
+def test_run_annotations_use_a_bearer_token_over_basic_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _capture_annotations(monkeypatch)
+
+    run_local_net.RunAnnotations.from_env({"GRAFANA_TOKEN": "secret"}).point("run")
+
+    assert [call["auth"] for call in calls] == ["Bearer secret"]
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"GRAFANA_URL": ""}, {"GRAFANA_AUTH": ""}, {"GRAFANA_AUTH": "", "GRAFANA_TOKEN": ""}],
+)
+def test_empty_grafana_environment_disables_annotations(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+) -> None:
+    calls = _capture_annotations(monkeypatch)
+
+    with run_local_net.RunAnnotations.from_env(env) as runs:
+        runs.start("run")
+        runs.point("chunk 1: rate=20")
+
+    assert calls == []
+
+
+def test_annotation_failure_is_swallowed_and_stops_further_posts(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = _capture_annotations(monkeypatch, error=OSError("connection refused"))
+
+    with caplog.at_level("WARNING"):
+        with run_local_net.RunAnnotations.from_env({}) as runs:
+            runs.start("run")
+            runs.point("chunk 1: rate=20")
+
+    assert len(calls) == 1
+    assert [record.getMessage() for record in caplog.records] == [
+        "no run annotations: POST /api/annotations failed (connection refused)"
+    ]
 
 
 @pytest.mark.asyncio

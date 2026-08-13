@@ -25,6 +25,13 @@ owner per range rather than a name that flickers from sample to sample. It also 
 `$agg` = median or p95 the plotted value is that aggregate while the name stays the range-dominant
 node; read the name as "who this series is about", not as "who produced this exact point".
 
+**Runs are annotated.** Every board displays the Grafana org annotations tagged `ton-run` as a
+**Runs** layer. `benchmark/run_local_net.py` posts one region per run (net directory, size, message
+rate, and the branch/commit it was built from) and one point per load chunk, so any panel can be
+read against "which run was this". Posting is best-effort: it is configured by `GRAFANA_URL`,
+`GRAFANA_AUTH` (`user:pass`) or `GRAFANA_TOKEN`, setting any of them to the empty string disables
+it, and the first failure logs one warning and stops the harness from trying again.
+
 Set the Prometheus datasource's minimum interval to the real scrape interval. In provisioning, the
 setting belongs under `jsonData`; for a 5-second scrape:
 
@@ -123,14 +130,20 @@ Grafana's scrape-safe `$__rate_interval`.
 
 ## ton-blockchain.json — "TON Blockchain"
 
-The blockchain drill-down opens with five operator panels instead of the full metric inventory.
-Two compact tables put successful collation and validation p50, p95, exact recent maximum and that
+The blockchain drill-down opens with one at-a-glance row instead of the full metric inventory.
+Its collation summary, validation summary and slot timeline are **chain-paired**: masterchain on the
+left, shardchain on the right, each pinned to its chain and deliberately ignoring the **Chain**
+selector, because the first screen has to answer "is either chain unhealthy" without a toggle. The
+selector still drives the two phase stacks in that row and every collapsed diagnostic row below it.
+The compact tables put successful collation and validation p50, p95, exact recent maximum and that
 maximum's owning node side by side for end-to-end, timed-wall and CPU clocks. **Collate time stats**
 uses the same zero-centred grammar as the devnet log dashboard: additive outer work phases stack
 above zero, while explicit external waiting and otherwise unattributed waiting stack below it.
 Nested transaction/preliminary-storage timers remain outside that stack so they cannot be counted
-twice. A matching CPU stack makes computation visible separately, and the slot timeline shows only
-five median milestones with zero fixed at scheduled slot start. The collapsed diagnostics are
+twice. A matching CPU stack makes computation visible separately, and the slot timelines show five
+median milestones, listed in the order they happen, with zero fixed at scheduled slot start. A
+**Session logs (devnet)** link in the top bar opens the log-based per-run explorer for the current
+time range. The collapsed diagnostics are
 organized by the question being investigated: chain health history, block-flow outcomes,
 collation, validation, block workload/storage, consensus/finality, propagation, external-message
 flow, and mempool health. The overview row owns current chain health, so duplicate instant

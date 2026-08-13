@@ -19,12 +19,19 @@ from metrics.grafana.dashgen.lib.core import validate_dashboard
 BOARDS = (ton_actors, ton_blockchain, ton_network, ton_overview)
 
 BLOCKCHAIN_GLANCE_PANELS = {
-    60: "Collation summary (5m) — ${chain:text}",
-    61: "Validation summary (5m) — ${chain:text}",
+    60: "Collation summary (5m) — Masterchain",
+    65: "Collation summary (5m) — Shardchain",
+    61: "Validation summary (5m) — Masterchain",
+    66: "Validation summary (5m) — Shardchain",
     62: "Collate time stats — mean per block — ${chain:text}",
     63: "Collate CPU stats — mean per block — ${chain:text}",
-    64: "Slot timeline — zero is slot start — ${chain:text}",
+    64: "Slot timeline — zero is slot start — Masterchain",
+    67: "Slot timeline — zero is slot start — Shardchain",
 }
+BLOCKCHAIN_CHAIN_PAIRED = ((60, "master"), (65, "shard"), (61, "master"), (66, "shard"),
+                           (64, "master"), (67, "shard"))
+SLOT_TIMELINE_LEGEND = ["Collation starts", "Collation finishes", "Validation finishes",
+                        "Certificate finalizes", "Block applies", "slot start", "slot end"]
 BLOCKCHAIN_DIAGNOSTIC_ROWS = (
     (104, "Chain health history"),
     (101, "Block flow & production outcomes"),
@@ -65,12 +72,12 @@ def legends(panel):
 
 
 class DashboardGenerationTest(unittest.TestCase):
-    def test_blockchain_default_view_is_five_operator_panels(self):
+    def test_blockchain_default_view_is_the_chain_paired_glance_row(self):
         dashboard = ton_blockchain.build()
         visible = [panel for panel in dashboard["panels"] if panel["type"] != "row"]
         rows = [panel for panel in dashboard["panels"] if panel["type"] == "row"]
 
-        self.assertLessEqual(len(visible), 5)
+        self.assertLessEqual(len(visible), 8)
         self.assertEqual(
             [(panel["id"], panel["title"]) for panel in visible],
             list(BLOCKCHAIN_GLANCE_PANELS.items()),
@@ -125,7 +132,8 @@ class DashboardGenerationTest(unittest.TestCase):
     def test_blockchain_glance_summaries_are_compact_event_distributions(self):
         built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
 
-        for panel_id, operation in ((60, "collate"), (61, "validate")):
+        for panel_id, operation, chain in ((60, "collate", "master"), (65, "collate", "shard"),
+                                           (61, "validate", "master"), (66, "validate", "shard")):
             with self.subTest(panel=panel_id):
                 panel = built[panel_id]
                 query_text = expressions(panel)
@@ -134,6 +142,8 @@ class DashboardGenerationTest(unittest.TestCase):
                 self.assertEqual(len(panel["targets"]), 3)
                 self.assertTrue(all(query["instant"] and query.get("format") == "table"
                                     for query in panel["targets"]))
+                self.assertIn(f'chain="{chain}"', query_text)
+                self.assertNotIn("${chain", query_text)
                 self.assertIn(f'operation="{operation}"', query_text)
                 self.assertIn('result="ok"', query_text)
                 self.assertIn('clock=~"elapsed|real|cpu"', query_text)
@@ -214,20 +224,53 @@ class DashboardGenerationTest(unittest.TestCase):
         self.assertTrue(all("-1 *" in expr for expr in wait_queries))
         self.assertNotIn("wait_externals", expressions(built[63]))
 
-    def test_blockchain_glance_timeline_is_slot_relative_and_simple(self):
-        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 64)
-        query_text = expressions(panel)
-        legend_text = " ".join(legends(panel)).lower()
+    def test_blockchain_glance_timeline_is_slot_relative_and_reads_in_execution_order(self):
+        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
 
-        self.assertIn("ton_consensus_collator_slot_mark_seconds", query_text)
-        self.assertIn('job=~"$job"', query_text)
-        self.assertNotIn("$instance", query_text)
-        self.assertIn("vector(0)", query_text)
-        self.assertIn("${slot_seconds:raw}", query_text)
-        self.assertNotIn("recent_max", query_text)
-        self.assertNotIn("p95", legend_text)
-        self.assertNotIn("mean", legend_text)
-        self.assertLessEqual(len(panel["targets"]), 4)
+        for panel_id, chain in ((64, "master"), (67, "shard")):
+            with self.subTest(panel=panel_id):
+                panel = built[panel_id]
+                query_text = expressions(panel)
+                legend_text = " ".join(legends(panel)).lower()
+
+                self.assertIn("ton_consensus_collator_slot_mark_seconds", query_text)
+                self.assertIn(f'chain="{chain}"', query_text)
+                self.assertNotIn("${chain", query_text)
+                self.assertIn('job=~"$job"', query_text)
+                self.assertNotIn("$instance", query_text)
+                self.assertIn("vector(0)", query_text)
+                self.assertIn("${slot_seconds:raw}", query_text)
+                self.assertNotIn("recent_max", query_text)
+                self.assertNotIn("p95", legend_text)
+                self.assertNotIn("mean", legend_text)
+                # Named in the order the marks happen, so no rename transform can reorder them.
+                self.assertEqual(legends(panel), SLOT_TIMELINE_LEGEND)
+                self.assertFalse(panel.get("transformations"))
+
+    def test_blockchain_glance_pairs_ignore_the_chain_selector(self):
+        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
+
+        for panel_id, chain in BLOCKCHAIN_CHAIN_PAIRED:
+            with self.subTest(panel=panel_id):
+                description = built[panel_id]["description"]
+                self.assertIn(f"pinned to chain={chain}", description)
+                self.assertIn("ignores the Chain selector", description)
+        for panel_id in (62, 63):
+            self.assertIn("${chain:raw}", expressions(built[panel_id]))
+
+    def test_every_board_shows_run_annotations_and_blockchain_links_to_the_explorer(self):
+        for module in BOARDS:
+            with self.subTest(board=module.__name__):
+                annotations = module.build()["annotations"]["list"]
+                self.assertEqual([item["name"] for item in annotations],
+                                 ["Annotations & Alerts", "Runs"])
+                self.assertEqual(annotations[1]["target"]["tags"], ["ton-run"])
+                self.assertFalse(annotations[1]["hide"])
+
+        explorer = ton_blockchain.build()["links"][-1]
+        self.assertEqual(explorer["type"], "link")
+        self.assertTrue(explorer["targetBlank"])
+        self.assertIn("start=${__from:date:iso}&end=${__to:date:iso}", explorer["url"])
 
     def test_consensus_row_has_one_compact_owner_attributed_surface_per_question(self):
         dashboard = ton_blockchain.build()

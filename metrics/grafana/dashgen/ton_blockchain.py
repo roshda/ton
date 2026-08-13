@@ -19,11 +19,11 @@ from .lib import (
     gauge,
     histogram_quantile,
     line,
+    nav_link,
     plain_stat,
     rate,
     ratio,
     reference_line,
-    rename_by_regex,
     row,
     same_reporters,
     sel,
@@ -155,7 +155,7 @@ def processing_quantile(operation, clock, q):
     )
 
 
-def processing_quantiles(operation, q):
+def processing_quantiles(operation, q, *, chain=CHAIN):
     """A fixed-five-minute event quantile, returned as one row per clock."""
     return histogram_quantile(
         q,
@@ -164,7 +164,7 @@ def processing_quantiles(operation, q):
         over="5m",
         **JOB,
         operation=operation,
-        chain=CHAIN,
+        chain=chain,
         result="ok",
         clock="~elapsed|real|cpu",
     )
@@ -183,14 +183,14 @@ def processing_recent_max(operation, clock, result):
     )
 
 
-def processing_recent_max_fleet(operation):
+def processing_recent_max_fleet(operation, *, chain=CHAIN):
     """Exact recent successful maxima, retaining the owning node and clock.
 
     This intentionally ignores the Instance selector: the collator rotates, and the summary must
     not lose the event owner merely because a different node happens to be selected for drilldown.
     """
     metric = "ton_block_processing_duration_recent_max_seconds"
-    scope = sel(**JOB, operation=operation, chain=CHAIN, result="ok",
+    scope = sel(**JOB, operation=operation, chain=chain, result="ok",
                 clock="~elapsed|real|cpu")
     return f"topk by (clock) (1, max by (clock, job, instance) ({metric}{scope}))"
 
@@ -397,9 +397,9 @@ def stage_recent_max_summary():
     return owner_labeled(f"topk by (stage) (1, {per_node})", "max_owner")
 
 
-def slot_mark_quantile(side, q, mark=None):
+def slot_mark_quantile(side, q, mark=None, *, chain=CHAIN):
     """Fixed-five-minute quantile of one zero-padded side of slot zero."""
-    labels = {**JOB, "chain": CHAIN, "side": side}
+    labels = {**JOB, "chain": chain, "side": side}
     if mark is not None:
         labels["mark"] = mark
     return histogram_quantile(
@@ -411,10 +411,10 @@ def slot_mark_quantile(side, q, mark=None):
     )
 
 
-def slot_mark_median(mark=None):
+def slot_mark_median(mark=None, *, chain=CHAIN):
     """Signed median from paired sides with identical populations and an exact zero bucket."""
-    after = slot_mark_quantile("after", 0.5, mark)
-    before = slot_mark_quantile("before", 0.5, mark)
+    after = slot_mark_quantile("after", 0.5, mark, chain=chain)
+    before = slot_mark_quantile("before", 0.5, mark, chain=chain)
     return f"({after}) - ({before})"
 
 
@@ -539,48 +539,102 @@ def external_message_rows(panels):
     ]
 
 
+# The at-a-glance row shows both chains side by side, so its panels pin a chain literal instead of
+# reading $chain. One builder per pair; the Chain selector still drives everything below the row.
+PINNED_NOTE = ("deliberately ignores the Chain selector, so both chains stay visible at a glance; "
+          "Chain still drives the phase stacks below it and every collapsed diagnostic row. ")
+
+
+def collation_glance(chain, chain_name, *, id):
+    """One chain's compact collation-latency table."""
+    return summary_table(
+        f"Collation summary (5m) — {chain_name}",
+        "clock",
+        [
+            summary_column("p50", processing_quantiles("collate", 0.5, chain=chain), unit="s"),
+            summary_column("p95", processing_quantiles("collate", 0.95, chain=chain), unit="s"),
+            summary_column("recent max",
+                           processing_recent_max_fleet("collate", chain=chain), unit="s"),
+        ],
+        id=id, w=12, h=5, key_name="Clock",
+        key_mappings=(("elapsed", "End-to-end"), ("real", "Timed wall"), ("cpu", "CPU")),
+        label_columns=(("instance", "max owner"),), query_scope="job",
+        description=(
+            f"Successful collation latency for the {chain_name.lower()} in one compact view. "
+            f"This panel is pinned to chain={chain} and " + PINNED_NOTE +
+            "p50 and p95 are event quantiles pooled across all rotating collators over a fixed "
+            "five-minute window; they are not quantiles of node averages. Recent max is an exact "
+            "per-attempt maximum retained for roughly 10–20 minutes, and max owner names the "
+            "responsible node. End-to-end includes all pacing and waits, timed wall is measured "
+            "active wall time, and CPU is process execution time. The population is job-wide "
+            "because collators rotate, so this intentionally ignores Instance."
+        ),
+    )
+
+
+def validation_glance(chain, chain_name, *, id):
+    """One chain's compact validation-latency table, in the same shape as collation."""
+    return summary_table(
+        f"Validation summary (5m) — {chain_name}",
+        "clock",
+        [
+            summary_column("p50", processing_quantiles("validate", 0.5, chain=chain), unit="s"),
+            summary_column("p95", processing_quantiles("validate", 0.95, chain=chain), unit="s"),
+            summary_column("recent max",
+                           processing_recent_max_fleet("validate", chain=chain), unit="s"),
+        ],
+        id=id, w=12, h=5, key_name="Clock",
+        key_mappings=(("elapsed", "End-to-end"), ("real", "Timed wall"), ("cpu", "CPU")),
+        label_columns=(("instance", "max owner"),), query_scope="job",
+        description=(
+            f"Successful validation latency for the {chain_name.lower()}, in the same shape as "
+            f"collation. This panel is pinned to chain={chain} and " + PINNED_NOTE +
+            "p50 and p95 are event quantiles pooled across the validators of the selected job "
+            "over a fixed five-minute window. Recent max is an exact retained observation and max "
+            "owner names its validator. Compare end-to-end, timed wall and CPU to separate "
+            "untimed waiting, blocking or descheduling, and computation. Validation phase timers "
+            "can overlap, so their detailed diagnostic panel remains unstacked. Instance is "
+            "intentionally ignored."
+        ),
+    )
+
+
+def slot_timeline(chain, chain_name, *, id):
+    """One chain's median winning-block path, its marks drawn in the order they happen."""
+    marks = (("collate_start", "Collation starts"),
+             ("collate_finish", "Collation finishes"),
+             ("validation_finish", "Validation finishes"),
+             ("finalize_cert", "Certificate finalizes"),
+             ("apply", "Block applies"))
+    return chain_timeseries(
+        f"Slot timeline — zero is slot start — {chain_name}",
+        *[line(label, slot_mark_median(mark, chain=chain)) for mark, label in marks],
+        line("slot start", "vector(0)"),
+        line("slot end", f"vector({SLOT})"),
+        scope="successful winning collations across the selected job", unit="s", id=id,
+        w=12, h=8, min=None, query_scope="job",
+        axis_label="median seconds from slot start", fill=0, line_width=2,
+        styles=[series_style("slot start", width=1, dash=(3, 3), color="gray"),
+                reference_line("slot end")],
+        description=(
+            f"The median local winning-block path on the {chain_name.lower()}, on one common "
+            f"clock. This panel is pinned to chain={chain} and " + PINNED_NOTE +
+            "Zero is the scheduled start of the slot being collated: negative means pipeline "
+            "pre-roll, positive means after slot start, and slot end is the configured budget. "
+            "The five marks are listed in the order they happen and tell the story from collation "
+            "start through local apply without p95, mean and retained-max overlays. Expand the "
+            "detailed consensus row for tails and exact outliers. This pools the rotating "
+            "collator population and ignores Instance."
+        ),
+    )
+
+
 ROWS = [
     row("Block production at a glance", id=107, panels=[
-        summary_table(
-            "Collation summary (5m) — ${chain:text}",
-            "clock",
-            [
-                summary_column("p50", processing_quantiles("collate", 0.5), unit="s"),
-                summary_column("p95", processing_quantiles("collate", 0.95), unit="s"),
-                summary_column("recent max", processing_recent_max_fleet("collate"), unit="s"),
-            ],
-            id=60, w=24, h=5, key_name="Clock",
-            key_mappings=(("elapsed", "End-to-end"), ("real", "Timed wall"), ("cpu", "CPU")),
-            label_columns=(("instance", "max owner"),), query_scope="job",
-            description=(
-                "Successful collation latency in one compact view. p50 and p95 are event "
-                "quantiles pooled across all rotating collators over a fixed five-minute window; "
-                "they are not quantiles of node averages. Recent max is an exact per-attempt "
-                "maximum retained for roughly 10–20 minutes, and max owner names the responsible "
-                "node. End-to-end includes all pacing and waits, timed wall is measured active "
-                "wall time, and CPU is process execution time."
-            ),
-        ),
-        summary_table(
-            "Validation summary (5m) — ${chain:text}",
-            "clock",
-            [
-                summary_column("p50", processing_quantiles("validate", 0.5), unit="s"),
-                summary_column("p95", processing_quantiles("validate", 0.95), unit="s"),
-                summary_column("recent max", processing_recent_max_fleet("validate"), unit="s"),
-            ],
-            id=61, w=24, h=5, key_name="Clock",
-            key_mappings=(("elapsed", "End-to-end"), ("real", "Timed wall"), ("cpu", "CPU")),
-            label_columns=(("instance", "max owner"),), query_scope="job",
-            description=(
-                "Successful validation latency in the same shape as collation. p50 and p95 are "
-                "event quantiles pooled across validators over a fixed five-minute window. Recent "
-                "max is an exact retained observation and max owner names its validator. Compare "
-                "end-to-end, timed wall and CPU to separate untimed waiting, blocking or "
-                "descheduling, and computation. Validation phase timers can overlap, so their "
-                "detailed diagnostic panel remains unstacked."
-            ),
-        ),
+        collation_glance("master", "Masterchain", id=60),
+        collation_glance("shard", "Shardchain", id=65),
+        validation_glance("master", "Masterchain", id=61),
+        validation_glance("shard", "Shardchain", id=66),
         stacked_timeseries(
             "Collate time stats — mean per block — ${chain:text}",
             *[line(label, collation_phase_mean("real", phase))
@@ -622,33 +676,8 @@ ROWS = [
                 "excluded. The population is job-wide because collators rotate."
             ),
         ),
-        chain_timeseries(
-            "Slot timeline — zero is slot start — ${chain:text}",
-            line("{{mark}}", slot_mark_median(
-                "~collate_start|collate_finish|validation_finish|finalize_cert|apply")),
-            line("slot start", "vector(0)"),
-            line("slot end", f"vector({SLOT})"),
-            scope="successful winning collations across the selected job", unit="s", id=64,
-            w=24, h=8, min=None, query_scope="job",
-            axis_label="median seconds from slot start", fill=0, line_width=2,
-            styles=[series_style("slot start", width=1, dash=(3, 3), color="gray"),
-                    reference_line("slot end")],
-            transformations=[
-                rename_by_regex(r"^collate_start$", "Collation starts"),
-                rename_by_regex(r"^collate_finish$", "Collation finishes"),
-                rename_by_regex(r"^validation_finish$", "Validation finishes"),
-                rename_by_regex(r"^finalize_cert$", "Certificate finalizes"),
-                rename_by_regex(r"^apply$", "Block applies"),
-            ],
-            description=(
-                "The median local winning-block path on one common clock. Zero is the scheduled "
-                "start of the slot being collated: negative means pipeline pre-roll, positive "
-                "means after slot start, and slot end is the configured budget. The five marks "
-                "tell the story from collation start through local apply without p95, mean and "
-                "retained-max overlays. Expand the detailed consensus row for tails and exact "
-                "outliers. This pools the rotating collator population and ignores Instance."
-            ),
-        ),
+        slot_timeline("master", "Masterchain", id=64),
+        slot_timeline("shard", "Shardchain", id=67),
     ]),
     row("Chain health history", id=104, collapsed=True, panels=[
         chain_timeseries(
@@ -1365,5 +1394,19 @@ ROWS = [
 
 
 def build():
-    return dashboard(SELF, "TON Blockchain", ["ton", "blockchain"],
-                     VARIABLES, ROWS, refresh="10s", version=1)
+    return dashboard(
+        SELF, "TON Blockchain", ["ton", "blockchain"], VARIABLES, ROWS,
+        refresh="10s", version=1,
+        links=[nav_link(), {
+            "title": "Session logs (devnet)",
+            "type": "link",
+            "icon": "external link",
+            "targetBlank": True,
+            "includeVars": False,
+            "keepTime": False,
+            "url": ("http://devnet-01.toncenter.com:8000/"
+                    "?start=${__from:date:iso}&end=${__to:date:iso}"),
+            "tooltip": ("Log-based per-run explorer for the devnet; opens with this dashboard's "
+                        "time range."),
+        }],
+    )

@@ -45,6 +45,24 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
+      },
+      {
+        "name": "Runs",
+        "enable": true,
+        "hide": false,
+        "iconColor": "light-purple",
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "target": {
+          "type": "tags",
+          "matchAny": false,
+          "tags": [
+            "ton-run"
+          ],
+          "limit": 100
+        }
       }
     ]
   },

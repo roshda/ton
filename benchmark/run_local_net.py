@@ -11,6 +11,7 @@ Run from the repo root:
 
 import argparse
 import asyncio
+import base64
 import fcntl
 import json
 import logging
@@ -19,9 +20,12 @@ import os
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
+import urllib.request
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +42,8 @@ _MARKER_VERSION = 1
 _MAX_COLLATORS = 8
 _SUBPROCESS_TERM_TIMEOUT_S = 10.0
 _SUBPROCESS_KILL_TIMEOUT_S = 5.0
+_ANNOTATION_TAG = "ton-run"  # the tag every TON dashboard's "Runs" layer displays
+_ANNOTATION_TIMEOUT_S = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -651,6 +657,112 @@ def validate_args(args: argparse.Namespace) -> LocalNetConfig:
     )
 
 
+def _git_revision(repo: Path) -> str:
+    """`<branch>@<short sha>` of the tree, or an empty string when git cannot say."""
+
+    def rev_parse(*flags: str) -> str | None:
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", *flags],
+                capture_output=True,
+                text=True,
+                timeout=_ANNOTATION_TIMEOUT_S,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    branch, revision = rev_parse("--abbrev-ref", "HEAD"), rev_parse("--short", "HEAD")
+    return f"{branch}@{revision}" if branch and revision else ""
+
+
+def run_annotation_text(config: LocalNetConfig) -> str:
+    """What a run's annotation says: which net, how big, how loaded, and from which build."""
+    text = (
+        f"{config.net_dir.name}: {config.validators}v+{config.shard_validators}sv "
+        f"rate={config.rate}"
+    )
+    revision = _git_revision(config.repo)
+    return f"{text} {revision}" if revision else text
+
+
+class RunAnnotations:
+    """Best-effort Grafana run annotations, so every dashboard can show what was running.
+
+    Never fatal and never retried: the first failure logs one warning and disables posting for the
+    rest of the run. The run is a region opened at net-up and closed on shutdown, so a harness that
+    is killed outright leaves the opening point behind rather than an unterminated region.
+    """
+
+    def __init__(self, url: str, headers: dict[str, str] | None):
+        self._url = url.rstrip("/")
+        self._headers = headers if self._url else None
+        self._region: int | None = None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "RunAnnotations":
+        """GRAFANA_TOKEN (bearer) wins over GRAFANA_AUTH (user:pass); any empty value disables."""
+        token = env.get("GRAFANA_TOKEN", "")
+        auth = env.get("GRAFANA_AUTH", "admin:admin")
+        if token:
+            credentials = f"Bearer {token}"
+        elif auth:
+            credentials = "Basic " + base64.b64encode(auth.encode()).decode()
+        else:
+            credentials = None
+        url = env.get("GRAFANA_URL", "http://127.0.0.1:3000")
+        return cls(url, {"Authorization": credentials} if credentials else None)
+
+    def _request(self, path: str, payload: dict[str, object], *, method: str) -> object:
+        if self._headers is None:
+            return None
+        request = urllib.request.Request(
+            f"{self._url}{path}",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"} | self._headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=_ANNOTATION_TIMEOUT_S) as response:
+                return json.loads(response.read() or b"null")
+        except (OSError, ValueError) as error:
+            l.warning("no run annotations: %s %s failed (%s)", method, path, error)
+            self._headers = None
+            return None
+
+    def _post(self, text: str) -> object:
+        return self._request(
+            "/api/annotations",
+            {"time": int(time.time() * 1000), "tags": [_ANNOTATION_TAG], "text": text},
+            method="POST",
+        )
+
+    def start(self, text: str) -> None:
+        """Open the run's region; without its id the run stays a point annotation."""
+        answer = self._post(text)
+        region = answer.get("id") if isinstance(answer, dict) else None
+        self._region = region if isinstance(region, int) else None
+
+    def point(self, text: str) -> None:
+        self._post(text)
+
+    def finish(self) -> None:
+        if self._region is None:
+            return
+        region, self._region = self._region, None
+        self._request(
+            f"/api/annotations/{region}",
+            {"timeEnd": int(time.time() * 1000)},
+            method="PATCH",
+        )
+
+    def __enter__(self) -> "RunAnnotations":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.finish()
+
+
 async def _terminate_process(
     process: asyncio.subprocess.Process,
     *,
@@ -805,38 +917,41 @@ async def _run_local_net(config: LocalNetConfig) -> int:
                         verbosity=config.verbosity,
                     )
                 )
-            l.info("waiting for wc0 seqno >= 3")
-            async with asyncio.timeout(600):
-                await network.wait_block(workchain=0, shard=FULL_SHARD, seqno=3)
+            with RunAnnotations.from_env(os.environ) as runs:
+                runs.start(run_annotation_text(config))
+                l.info("waiting for wc0 seqno >= 3")
+                async with asyncio.timeout(600):
+                    await network.wait_block(workchain=0, shard=FULL_SHARD, seqno=3)
 
-            if config.rate == 0:
-                l.info("idle mode: no load, keeping the net alive")
+                if config.rate == 0:
+                    l.info("idle mode: no load, keeping the net alive")
+                    await asyncio.Future()
+                    return 0
+
+                assert config.state is not None
+                assert config.total_wallets is not None
+                endpoint = validators[0].liteserver_endpoint()
+                spam_dir = config.net_dir / "spam"
+                spam_dir.mkdir()
+                offset, chunk = 0, 0
+                while offset + config.messages_per_chunk <= config.total_wallets:
+                    chunk += 1
+                    l.info(
+                        "chunk %d: offset=%d rate=%s for %ss",
+                        chunk,
+                        offset,
+                        config.rate,
+                        config.chunk_s,
+                    )
+                    runs.point(f"chunk {chunk}: rate={config.rate}")
+                    await run_checked(
+                        _bench_spam_command(config, endpoint, chunk=chunk, offset=offset),
+                        description=f"message-load chunk {chunk}",
+                    )
+                    offset += config.messages_per_chunk
+                l.info("wallet pool exhausted after %d chunks; net stays up", chunk)
                 await asyncio.Future()
                 return 0
-
-            assert config.state is not None
-            assert config.total_wallets is not None
-            endpoint = validators[0].liteserver_endpoint()
-            spam_dir = config.net_dir / "spam"
-            spam_dir.mkdir()
-            offset, chunk = 0, 0
-            while offset + config.messages_per_chunk <= config.total_wallets:
-                chunk += 1
-                l.info(
-                    "chunk %d: offset=%d rate=%s for %ss",
-                    chunk,
-                    offset,
-                    config.rate,
-                    config.chunk_s,
-                )
-                await run_checked(
-                    _bench_spam_command(config, endpoint, chunk=chunk, offset=offset),
-                    description=f"message-load chunk {chunk}",
-                )
-                offset += config.messages_per_chunk
-            l.info("wallet pool exhausted after %d chunks; net stays up", chunk)
-            await asyncio.Future()
-            return 0
 
 
 async def main(config: LocalNetConfig) -> int:

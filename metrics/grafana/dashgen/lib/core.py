@@ -10,7 +10,8 @@ import re
 
 __all__ = [
     "ALL", "BUILTIN_ANNOTATION", "DATASOURCE", "GRID_WIDTH", "JOB", "JOB_SEL", "NODE",
-    "PLUGIN_VERSION", "REQUIRES", "SCHEMA_VERSION", "SEL", "SELF_UID", "dashboard", "ds",
+    "PLUGIN_VERSION", "REQUIRES", "RUN_ANNOTATION", "SCHEMA_VERSION", "SEL", "SELF_UID",
+    "dashboard", "ds",
     "flatten", "nav_link", "pack", "panel", "patch", "ratio", "row", "sel", "target",
     "validate_dashboard", "variable_custom", "variable_datasource", "variable_query",
     "variable_textbox",
@@ -37,6 +38,17 @@ BUILTIN_ANNOTATION = {
     "iconColor": "rgba(0, 211, 255, 1)",
     "name": "Annotations & Alerts",
     "type": "dashboard",
+}
+
+# Benchmark and local-net runs post Grafana org annotations tagged `ton-run`; every board shows
+# them, so any panel can be read against "which run was this".
+RUN_ANNOTATION = {
+    "name": "Runs",
+    "enable": True,
+    "hide": False,
+    "iconColor": "light-purple",
+    "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+    "target": {"type": "tags", "matchAny": False, "tags": ["ton-run"], "limit": 100},
 }
 
 def ds():
@@ -405,7 +417,7 @@ def variable_textbox(name, *, label, value, description):
 
 def dashboard(uid, title, tags, variables, panels, *, refresh, version,
               time=("now-30m", "now"), timezone="browser", graph_tooltip=1,
-              links=None, annotations=(BUILTIN_ANNOTATION,),
+              links=None, annotations=(BUILTIN_ANNOTATION, RUN_ANNOTATION),
               schema_version=SCHEMA_VERSION,
               editable=True, live_now=False, fiscal_year_start_month=0, week_start="", extra=None):
     board = patch({
