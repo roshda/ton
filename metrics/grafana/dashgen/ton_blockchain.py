@@ -24,6 +24,7 @@ from .lib import (
     rate,
     ratio,
     reference_line,
+    rename_by_regex,
     row,
     same_reporters,
     sel,
@@ -31,6 +32,8 @@ from .lib import (
     slot_variable,
     stacked_timeseries,
     standard_variables,
+    summary_column,
+    summary_table,
     summed,
     table_legend,
     threshold_lines,
@@ -53,6 +56,21 @@ PIPELINE_ORDER = ("preinit", "queue_cleanup", "dispatch_queue", "import_internal
                   "final_storage_stat", "combine_account_transactions", "create_shard_state",
                   "create_block", "create_collated_data", "create_block_candidate")
 PIPELINE = "~" + "|".join(PIPELINE_ORDER)
+PIPELINE_LABELS = (
+    ("preinit", "Pre-init"),
+    ("queue_cleanup", "Queue cleanup"),
+    ("dispatch_queue", "Dispatch queue"),
+    ("import_internals", "Import internals"),
+    ("import_externals", "Import externals"),
+    ("process_new_msgs", "Process new messages"),
+    ("enqueue_new_messages", "Enqueue new messages"),
+    ("final_storage_stat", "Final storage stats"),
+    ("combine_account_transactions", "Combine transactions"),
+    ("create_shard_state", "Create shard state"),
+    ("create_block", "Create block"),
+    ("create_collated_data", "Create collated data"),
+    ("create_block_candidate", "Create candidate"),
+)
 
 # The validator's phases in the order validate-query runs them (validate-query.cpp), the four
 # transaction timers where the per-transaction checking happens. Validation work can run in
@@ -138,6 +156,21 @@ def processing_quantile(operation, clock, q):
     )
 
 
+def processing_quantiles(operation, q):
+    """A fixed-five-minute event quantile, returned as one row per clock."""
+    return histogram_quantile(
+        q,
+        "ton_block_processing_duration_seconds",
+        by="clock",
+        over="5m",
+        **JOB,
+        operation=operation,
+        chain=CHAIN,
+        result="ok",
+        clock="~elapsed|real|cpu",
+    )
+
+
 def processing_recent_max(operation, clock, result):
     """Each node's exact retained maximum whole-block observation."""
     return gauge(
@@ -149,6 +182,18 @@ def processing_recent_max(operation, clock, result):
         result=result,
         clock=clock,
     )
+
+
+def processing_recent_max_fleet(operation):
+    """Exact recent successful maxima, retaining the owning node and clock.
+
+    This intentionally ignores the Instance selector: the collator rotates, and the summary must
+    not lose the event owner merely because a different node happens to be selected for drilldown.
+    """
+    metric = "ton_block_processing_duration_recent_max_seconds"
+    scope = sel(**JOB, operation=operation, chain=CHAIN, result="ok",
+                clock="~elapsed|real|cpu")
+    return f"topk by (clock) (1, max by (clock, job, instance) ({metric}{scope}))"
 
 
 def phase_recent_max(operation, phases):
@@ -171,6 +216,31 @@ def processing_cpu_load(operation):
         "job, instance",
         stage(operation, node=True, phase="total", clock="cpu"),
     )
+
+
+def collation_phase_mean(clock, phase):
+    """Seconds in one outer collation phase per successful block, chain-wide."""
+    return per_block(collated_seconds(clock, phase))
+
+
+def collation_other_work(clock):
+    """Measured active work not covered by the additive outer phase timers."""
+    total = collated_seconds(clock, "total")
+    outer = collated_seconds(clock, PIPELINE)
+    return per_block(f"clamp_min(({total}) - ({outer}), 0)")
+
+
+def collation_wait(phase):
+    """One elapsed wait category per successful block."""
+    return per_block(collated_seconds("elapsed", phase))
+
+
+def collation_other_wait():
+    """End-to-end time that is neither active real work nor the explicit external wait."""
+    elapsed = collated_seconds("elapsed", "total")
+    real = collated_seconds("real", "total")
+    externals = collated_seconds("elapsed", "wait_externals")
+    return per_block(f"clamp_min(({elapsed}) - ({real}) - ({externals}), 0)")
 
 
 def error_share(kind, by=None):
@@ -348,22 +418,25 @@ def slot_mark_mean():
     return f"({after}) - ({before})"
 
 
-def slot_mark_quantile(side, q):
+def slot_mark_quantile(side, q, mark=None):
     """Fixed-five-minute quantile of one zero-padded side of slot zero."""
+    labels = {**JOB, "chain": CHAIN, "side": side}
+    if mark is not None:
+        labels["mark"] = mark
     return histogram_quantile(
         q,
         "ton_consensus_collator_slot_mark_seconds",
         by="mark",
         over="5m",
-        **JOB,
-        chain=CHAIN,
-        side=side,
+        **labels,
     )
 
 
-def slot_mark_median():
+def slot_mark_median(mark=None):
     """Signed median from paired sides with identical populations and an exact zero bucket."""
-    return f"({slot_mark_quantile('after', 0.5)}) - ({slot_mark_quantile('before', 0.5)})"
+    after = slot_mark_quantile("after", 0.5, mark)
+    before = slot_mark_quantile("before", 0.5, mark)
+    return f"({after}) - ({before})"
 
 
 def slot_mark_recent_max(side):
@@ -450,7 +523,117 @@ VARIABLES = [
 ]
 
 ROWS = [
-    row("Chain state", id=100, panels=[
+    row("Block production at a glance", id=107, panels=[
+        summary_table(
+            "Collation summary (5m) — ${chain:text}",
+            "clock",
+            [
+                summary_column("p50", processing_quantiles("collate", 0.5), unit="s"),
+                summary_column("p95", processing_quantiles("collate", 0.95), unit="s"),
+                summary_column("recent max", processing_recent_max_fleet("collate"), unit="s"),
+            ],
+            id=60, w=24, h=5, key_name="Clock",
+            key_mappings=(("elapsed", "End-to-end"), ("real", "Timed wall"), ("cpu", "CPU")),
+            label_columns=(("instance", "max owner"),), query_scope="job",
+            description=(
+                "Successful collation latency in one compact view. p50 and p95 are event "
+                "quantiles pooled across all rotating collators over a fixed five-minute window; "
+                "they are not quantiles of node averages. Recent max is an exact per-attempt "
+                "maximum retained for roughly 10–20 minutes, and max owner names the responsible "
+                "node. End-to-end includes all pacing and waits, timed wall is measured active "
+                "wall time, and CPU is process execution time."
+            ),
+        ),
+        summary_table(
+            "Validation summary (5m) — ${chain:text}",
+            "clock",
+            [
+                summary_column("p50", processing_quantiles("validate", 0.5), unit="s"),
+                summary_column("p95", processing_quantiles("validate", 0.95), unit="s"),
+                summary_column("recent max", processing_recent_max_fleet("validate"), unit="s"),
+            ],
+            id=61, w=24, h=5, key_name="Clock",
+            key_mappings=(("elapsed", "End-to-end"), ("real", "Timed wall"), ("cpu", "CPU")),
+            label_columns=(("instance", "max owner"),), query_scope="job",
+            description=(
+                "Successful validation latency in the same shape as collation. p50 and p95 are "
+                "event quantiles pooled across validators over a fixed five-minute window. Recent "
+                "max is an exact retained observation and max owner names its validator. Compare "
+                "end-to-end, timed wall and CPU to separate untimed waiting, blocking or "
+                "descheduling, and computation. Validation phase timers can overlap, so their "
+                "detailed diagnostic panel remains unstacked."
+            ),
+        ),
+        stacked_timeseries(
+            "Collate time stats — mean per block — ${chain:text}",
+            *[line(label, collation_phase_mean("real", phase))
+              for phase, label in PIPELINE_LABELS],
+            line("Other work", collation_other_work("real")),
+            line("Wait externals", below_zero(collation_wait("wait_externals"))),
+            line("Other wait", below_zero(collation_other_wait())),
+            scope="all successful collations in the selected job", unit="s", id=62,
+            w=24, h=10, min=None, query_scope="job",
+            axis_label="seconds / block (+ work, − waiting)",
+            styles=[series_style("Other work", color="gray"),
+                    series_style("Wait externals", color="purple"),
+                    series_style("Other wait", color="#555555")],
+            description=(
+                "The devnet-style answer to where collation time goes. Each point is the mean "
+                "for one successful block: additive outer work phases stack above slot zero; "
+                "explicit external-message waiting and otherwise unattributed waiting stack "
+                "below it. Other work is total measured real time minus the named outer phases, "
+                "clamped at zero. Nested transaction and preliminary-storage timers are excluded "
+                "because adding them here would double count their parent phase. Hover one "
+                "timestamp for its complete breakdown. This pools rotating collators across the "
+                "selected job and intentionally ignores Instance."
+            ),
+        ),
+        stacked_timeseries(
+            "Collate CPU stats — mean per block — ${chain:text}",
+            *[line(label, collation_phase_mean("cpu", phase))
+              for phase, label in PIPELINE_LABELS],
+            line("Other CPU", collation_other_work("cpu")),
+            scope="all successful collations in the selected job", unit="s", id=63,
+            w=24, h=9, query_scope="job", axis_label="CPU seconds / block",
+            styles=[series_style("Other CPU", color="gray")],
+            description=(
+                "Process CPU seconds spent on one successful collation, split across the same "
+                "additive outer phases and colors as the wall-time chart above. Other CPU is the "
+                "measured total minus named outer phases, clamped at zero. This is CPU cost per "
+                "block, not host CPU utilization: compare it with real time above to distinguish "
+                "computation from blocking or descheduling. Nested timers are deliberately "
+                "excluded. The population is job-wide because collators rotate."
+            ),
+        ),
+        chain_timeseries(
+            "Slot timeline — zero is slot start — ${chain:text}",
+            line("{{mark}}", slot_mark_median(
+                "~collate_start|collate_finish|validation_finish|finalize_cert|apply")),
+            line("slot start", "vector(0)"),
+            line("slot end", f"vector({SLOT})"),
+            scope="successful winning collations across the selected job", unit="s", id=64,
+            w=24, h=8, min=None, query_scope="job",
+            axis_label="median seconds from slot start", fill=0, line_width=2,
+            styles=[series_style("slot start", width=1, dash=(3, 3), color="gray"),
+                    reference_line("slot end")],
+            transformations=[
+                rename_by_regex(r"^collate_start$", "Collation starts"),
+                rename_by_regex(r"^collate_finish$", "Collation finishes"),
+                rename_by_regex(r"^validation_finish$", "Validation finishes"),
+                rename_by_regex(r"^finalize_cert$", "Certificate finalizes"),
+                rename_by_regex(r"^apply$", "Block applies"),
+            ],
+            description=(
+                "The median local winning-block path on one common clock. Zero is the scheduled "
+                "start of the slot being collated: negative means pipeline pre-roll, positive "
+                "means after slot start, and slot end is the configured budget. The five marks "
+                "tell the story from collation start through local apply without p95, mean and "
+                "retained-max overlays. Expand the detailed consensus row for tails and exact "
+                "outliers. This pools the rotating collator population and ignores Instance."
+            ),
+        ),
+    ]),
+    row("Chain state", id=100, collapsed=True, panels=[
         plain_stat(
             "Masterchain block rate (of target)", f"({masterchain_rate('1m')}) * {SLOT}",
             id=1, scope="the whole chain", unit="percentunit", decimals=2, w=4,
@@ -547,7 +730,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("Chain state history", id=104, panels=[
+    row("Chain state history", id=104, collapsed=True, panels=[
         chain_timeseries(
             "Masterchain block rate — history",
             line("chain", masterchain_rate("1m")),
@@ -651,7 +834,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("Block activity", id=101, panels=[
+    row("Block activity", id=101, collapsed=True, panels=[
         chain_timeseries(
             "Block flow (chain-wide) — ${chain:text}",
             line("node-applied (replica median)",
@@ -709,15 +892,13 @@ ROWS = [
             ),
         ),
     ]),
-    # This row reads in columns - collation down the left, validation down the right - which no
-    # left-to-right packer produces, so every panel here states its own coordinates.
-    row("Block production — where the time goes", id=102, panels=[
+    row("Block production — detailed attribution", id=102, collapsed=True, panels=[
         chain_timeseries(
             "Collation time per block vs slot — ${chain:text}",
             line("{{job}} / {{instance}}", collating("job, instance")),
             line("any collator (chain)", collating(None)),
             line("slot budget", f"vector({SLOT})"),
-            scope="each collator, and the fleet as one", unit="s", id=7, h=9, x=0, y=41,
+            scope="each collator, and the fleet as one", unit="s", id=7, h=9,
             query_scope="mixed",
             axis_label="seconds / block",
             styles=[reference_line("slot budget"),
@@ -742,7 +923,7 @@ ROWS = [
               for clock in ("elapsed", "real", "cpu") for q in (0.5, 0.95)],
             line("slot budget", f"vector({SLOT})"),
             scope="successful collations across every collator", unit="s", id=8,
-            x=0, y=50, query_scope="job", axis_label="seconds / collation",
+            query_scope="job", axis_label="seconds / collation",
             fill=0, line_width=2,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             styles=[reference_line("slot budget")],
@@ -767,7 +948,7 @@ ROWS = [
             *[attributed(f"{clock} mean", validation_total(clock))
               for clock in ("elapsed", "real", "cpu")],
             line("slot budget", f"vector({SLOT})"),
-            unit="s", id=9, h=9, x=12, y=41,
+            unit="s", id=9, h=9,
             fill=0, line_width=1, axis_label="seconds / validation",
             legend=table_legend("lastNotNull", "max", sort=None, placement="right"),
             styles=[reference_line("slot budget")],
@@ -788,7 +969,7 @@ ROWS = [
             line("transaction total", per_block(collated_seconds("real", TRANSACTIONS))),
             line("preliminary storage",
                  per_block(collated_seconds("real", "prelim_storage_stat"))),
-            scope="every collator in the fleet", unit="s", id=37, x=0, y=115,
+            scope="every collator in the fleet", unit="s", id=37,
             query_scope="job",
             axis_label="seconds / block",
             styles=[unstacked_total("transaction total", "dark-red"),
@@ -807,7 +988,7 @@ ROWS = [
               for clock in ("elapsed", "real", "cpu") for q in (0.5, 0.95)],
             line("slot budget", f"vector({SLOT})"),
             scope="successful validations across every validator", unit="s", id=56,
-            x=12, y=50, query_scope="job", axis_label="seconds / validation",
+            query_scope="job", axis_label="seconds / validation",
             fill=0, line_width=2,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             styles=[reference_line("slot budget")],
@@ -824,7 +1005,7 @@ ROWS = [
         agg_timeseries(
             "Collation real/CPU phases by node — ${chain:text}",
             agg_line(phase_per_node("collate", PIPELINE, "collated"), key="clock, phase"),
-            unit="s", id=47, h=9, x=0, y=59,
+            unit="s", id=47, h=9,
             axis_label="seconds / block", fill=0, line_width=1,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -842,7 +1023,7 @@ ROWS = [
         agg_timeseries(
             "Validation real/CPU phases by node — ${chain:text}",
             agg_line(phase_per_node("validate", VALIDATION, "validated"), key="clock, phase"),
-            unit="s", id=48, h=9, x=12, y=59,
+            unit="s", id=48, h=9,
             axis_label="seconds / validation", fill=0, line_width=1,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -860,7 +1041,7 @@ ROWS = [
         fleet_timeseries(
             "Collation CPU load across nodes — ${chain:text}",
             *fleet_spread(processing_cpu_load("collate")),
-            unit="short", id=49, h=9, x=0, y=68,
+            unit="short", id=49, h=9,
             axis_label="CPU s/s", fill=0, line_width=2,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             styles=SPREAD_STYLES,
@@ -877,7 +1058,7 @@ ROWS = [
         fleet_timeseries(
             "Validation CPU load across nodes — ${chain:text}",
             *fleet_spread(processing_cpu_load("validate")),
-            unit="short", id=50, h=9, x=12, y=68,
+            unit="short", id=50, h=9,
             axis_label="CPU s/s", fill=0, line_width=2,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             styles=SPREAD_STYLES,
@@ -896,7 +1077,7 @@ ROWS = [
                          processing_recent_max("collate", clock, result))
               for result, label in (("ok", "success"), ("error", "failed/retry"))
               for clock in ("elapsed", "real", "cpu")],
-            unit="s", id=51, h=9, x=0, y=77,
+            unit="s", id=51, h=9,
             axis_label="seconds / collation", fill=0,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -915,7 +1096,7 @@ ROWS = [
                          processing_recent_max("validate", clock, result))
               for result, label in (("ok", "success"), ("error", "failed"))
               for clock in ("elapsed", "real", "cpu")],
-            unit="s", id=52, h=9, x=12, y=77,
+            unit="s", id=52, h=9,
             axis_label="seconds / validation", fill=0,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -932,7 +1113,7 @@ ROWS = [
             "Collation phase outliers — ${chain:text}",
             agg_line(phase_recent_max("collate", "~" + "|".join(PIPELINE_ORDER)),
                      key="result, clock, phase"),
-            unit="s", id=53, h=10, x=0, y=86,
+            unit="s", id=53, h=10,
             axis_label="retained max seconds", fill=0, line_width=1,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -951,7 +1132,7 @@ ROWS = [
         agg_timeseries(
             "Validation phase outliers — ${chain:text}",
             agg_line(phase_recent_max("validate", VALIDATION), key="result, clock, phase"),
-            unit="s", id=54, h=10, x=12, y=86,
+            unit="s", id=54, h=10,
             axis_label="retained max seconds", fill=0, line_width=1,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -973,7 +1154,7 @@ ROWS = [
                                   collation_rate("ton_collation_ext_messages_offered_total")))),
             line("gas / block",
                  per_block(summed(None, collation_rate("ton_collation_gas_total")))),
-            scope="every collator in the fleet", unit="short", id=23, h=9, x=0, y=96,
+            scope="every collator in the fleet", unit="short", id=23, h=9,
             query_scope="job",
             axis_label="per block",
             styles=[series_style("gas / block", axis="right", axis_label="gas / block")],
@@ -992,7 +1173,7 @@ ROWS = [
             line("collated data bytes",
                  per_block(summed(None,
                                   collation_rate("ton_collation_collated_data_bytes_total")))),
-            scope="every collator in the fleet", unit="bytes", id=24, h=9, x=12, y=96,
+            scope="every collator in the fleet", unit="bytes", id=24, h=9,
             query_scope="job",
             axis_label="bytes / block",
             description=(
@@ -1005,7 +1186,7 @@ ROWS = [
             "Block/state/storage perf load",
             agg_line(rate("ton_perf_op_ticks_total", "op, job, instance",
                           per_tick=True, op=STORAGE_OPS), key="op", name="{{op}}"),
-            unit="short", id=38, w=24, h=10, x=0, y=105,
+            unit="short", id=38, w=24, h=10,
             axis_label="elapsed s/s", fill=0, line_width=1,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
@@ -1021,7 +1202,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("Consensus round — where the slot goes", id=106, panels=[
+    row("Consensus round — detailed slot analysis", id=106, collapsed=True, panels=[
         fleet_timeseries(
             "Collator-view timeline: zero is target slot start — ${chain:text}",
             line("{{mark}} median", slot_mark_median()),
@@ -1193,7 +1374,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("Block propagation — source races", id=105, panels=[
+    row("Block propagation — source races", id=105, collapsed=True, panels=[
         chain_timeseries(
             "First-arrival winner / applied blocks (recent) — ${chain:text}",
             line("{{source}}", by_source("ton_first_received_total")),
@@ -1229,7 +1410,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("External messages — admission, execution, removal", id=103, panels=[
+    row("External messages — admission, execution, removal", id=103, collapsed=True, panels=[
         plain_stat(
             "Accepted /s (global)", accepted("1m"),
             id=25, scope="all selected nodes", unit="ops", decimals=1, w=5,

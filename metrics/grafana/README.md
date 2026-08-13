@@ -123,10 +123,20 @@ Grafana's scrape-safe `$__rate_interval`.
 
 ## ton-blockchain.json — "TON Blockchain"
 
-The blockchain drill-down starts with separate masterchain and shardchain rates, chain age/lag,
-shard collation budget, and discarded-candidate estimate. A single-value **Chain** selector controls
-the detailed activity, production, and external-execution panels, so masterchain and shardchain never
-share a graph. Masterchain rate is derived from advance of the highest applied head observed across
+The blockchain drill-down opens with five operator panels instead of the full metric inventory.
+Two compact tables put successful collation and validation p50, p95, exact recent maximum and that
+maximum's owning node side by side for end-to-end, timed-wall and CPU clocks. **Collate time stats**
+uses the same zero-centred grammar as the devnet log dashboard: additive outer work phases stack
+above zero, while explicit external waiting and otherwise unattributed waiting stack below it.
+Nested transaction/preliminary-storage timers remain outside that stack so they cannot be counted
+twice. A matching CPU stack makes computation visible separately, and the slot timeline shows only
+five median milestones with zero fixed at scheduled slot start. Chain state, history, block flow,
+deep phase/node attribution, consensus tails, propagation, and external-message panels remain in
+collapsed diagnostic rows.
+
+A single-value **Chain** selector controls the detailed activity, production, and
+external-execution panels, so masterchain and shardchain never share a graph. Masterchain rate is
+derived from advance of the highest applied head observed across
 the selected jobs. During a rolling upgrade that head is used only when every applied-block
 reporter exports it; otherwise the dashboard falls back to the older reporter-median stream.
 Shardchain has no global seqno, so its rate uses the median only to reconcile
@@ -134,21 +144,21 @@ duplicate canonical applied-block streams from healthy nodes. Both rates intenti
 instance selector and validator count. Collation is summed across rotating collators, and validation
 rates are divided by active validators. Production panels expose successful-event p50/p95 over fixed
 five-minute windows for elapsed, real and CPU time, exact retained total and phase maxima split
-between success and failed/retry attempts with node attribution, per-node CPU s/s, an additive outer collation work decomposition,
-nested transaction/storage work,
+between success and failed/retry attempts with node attribution, per-node CPU s/s, an additive
+outer collation work decomposition, nested transaction/storage work,
 `want_split`, overload reasons, block work, and size. The external section separates global
 admission from selected-chain execution and shows rejection and local-removal reasons,
 backlog, and oldest-entry age. Its stages are correlated signals, not a conservation funnel.
 Applied-external rates are medians of reporters whose absolute masterchain age is under 120 seconds;
 shardchain observations additionally require shard-client lag of at most two blocks. This rejects
 normal catch-up and future-skewed chain clocks, but the underlying counter still includes replay and
-is not protocol-wide chain truth. Stat
-cards are compact, instant summaries: gauges show the latest scrape, current flow rates use a fixed
+is not protocol-wide chain truth. The collapsed chain-state cards are compact, instant summaries:
+gauges show the latest scrape, current flow rates use a fixed
 one-minute window, and deliberately smoothed ratios carry their window in the title (for example,
-10m). The six chain-state cards are repeated immediately below as normal time series with a visible
-Y-axis and Last/Min/Max values for diagnosis. Replicated age and lag histories combine worst, p95,
-median, average, and best (minimum) because their node spread is diagnostic. Block-rate histories instead show one
-chain-level series; selecting an individual reporter cannot redefine the blockchain. The
+10m). Their collapsed history row repeats them as normal time series with a visible Y-axis and
+Last/Min/Max values for diagnosis. Replicated age and lag histories combine worst, p95, median,
+average, and best (minimum) because their node spread is diagnostic. Block-rate histories instead
+show one chain-level series; selecting an individual reporter cannot redefine the blockchain. The
 discarded-candidate estimate is fleet-wide within the selected jobs and
 intentionally ignores the instance selector because collators rotate. It renders no data during a
 partial metrics rollout rather than combining incompatible reporter populations. A curated block/state/storage

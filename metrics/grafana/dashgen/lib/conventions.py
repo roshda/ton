@@ -549,6 +549,117 @@ def _cell_override(name, *, unit=None, thresholds=None, links=None, hidden=False
     return {"matcher": {"id": "byName", "options": name}, "properties": props}
 
 
+class SummaryColumn(NamedTuple):
+    """One instant-query value column in a categorical summary table."""
+
+    name: str
+    expr: str
+    unit: str
+    thresholds: dict
+    hidden: bool
+
+
+def summary_column(name, expr, *, unit="short", thresholds=None, hidden=False):
+    """A numeric column for :func:`summary_table`.
+
+    The expression must retain the table's categorical key label. It may also retain one of the
+    explicitly declared ``label_columns`` (an attributed recent maximum commonly keeps
+    ``instance``, for example); the merge then carries that label into the same category row.
+    """
+    return SummaryColumn(name, expr, unit, thresholds, hidden)
+
+
+def summary_table(title, key_label, columns, *, description, id, key_name=None,
+                  label_columns=(), exclude_labels=("__name__", "job", "node"),
+                  key_mappings=(), sort_by=None, sort_desc=False,
+                  query_scope="selected", w=12, h=8, x=None, y=None, overrides=None):
+    """A compact instant summary, one row per value of ``key_label``.
+
+    ``columns`` is an ordered list of :func:`summary_column` values. Each query becomes a table
+    frame and must retain ``key_label``; ``label_columns`` is an ordered sequence of
+    ``(source_label, display_name)`` pairs for non-numeric context carried by any query, such as
+    ``("instance", "owner")``. The transforms deliberately drop each frame's scrape timestamp
+    before merging on the remaining labels, then organize the result into key, values, and context.
+
+    ``key_mappings`` is an ordered sequence (or insertion-ordered mapping) from raw key values to
+    display text. It is a field value mapping rather than a transformation, so raw values remain
+    available to the merge and table sort. ``sort_by`` names a displayed column; omit it to retain
+    the merged frame's order.
+    """
+    specs = [c if isinstance(c, SummaryColumn) else summary_column(*c) for c in columns]
+    if not specs:
+        raise ValueError(f"summary table {title!r}: at least one value column is required")
+    if len(specs) > len(string.ascii_uppercase):
+        raise ValueError(f"summary table {title!r}: at most 26 value columns are supported")
+    if len({spec.name for spec in specs}) != len(specs):
+        raise ValueError(f"summary table {title!r}: value column names must be unique")
+
+    labels = list(label_columns.items() if isinstance(label_columns, dict) else label_columns)
+    if len({source for source, _ in labels}) != len(labels):
+        raise ValueError(f"summary table {title!r}: label columns must be unique")
+
+    display_key = key_name or key_label
+    refs = list(string.ascii_uppercase)[:len(specs)]
+    targets = [target(spec.expr, ref_id=ref, instant=True, format="table")
+               for spec, ref in zip(specs, refs)]
+
+    rename = {f"Value #{ref}": spec.name for spec, ref in zip(specs, refs)}
+    if display_key != key_label:
+        rename[key_label] = display_key
+    rename.update({source: display for source, display in labels if source != display})
+    # Grafana applies ``indexByName`` to input field names before ``renameByName``. Keep the
+    # ordering keys in their source form; using the display names silently leaves label columns
+    # (an owner, for example) ahead of the value produced by the same frame.
+    source_order = ([key_label] + [f"Value #{ref}" for ref in refs]
+                    + [source for source, _ in labels])
+
+    # Instant frames are stamped independently. Leaving Time in place makes merge use it as a join
+    # key and produces one sparse row per scrape timestamp instead of one complete category row.
+    drop_time = {"id": "organize", "options": {
+        "excludeByName": {"Time": True}, "renameByName": {}, "indexByName": {}}}
+    kept_labels = {key_label, *(source for source, _ in labels)}
+    excluded = {name: True for name in exclude_labels if name not in kept_labels}
+    organize = {"id": "organize", "options": {
+        "excludeByName": excluded,
+        "renameByName": rename,
+        "indexByName": {name: i for i, name in enumerate(source_order)},
+    }}
+
+    field_overrides = [
+        _cell_override(spec.name, unit=spec.unit, thresholds=spec.thresholds,
+                       hidden=spec.hidden)
+        for spec in specs
+    ]
+    mappings = list(key_mappings.items() if isinstance(key_mappings, dict) else key_mappings)
+    if mappings:
+        field_overrides.append({
+            "matcher": {"id": "byName", "options": display_key},
+            "properties": [{"id": "mappings", "value": [{"type": "value", "options": {
+                raw: {"text": shown, "index": i}
+                for i, (raw, shown) in enumerate(mappings)
+            }}]}],
+        })
+
+    options = {
+        "showHeader": True,
+        "cellHeight": "sm",
+        "footer": {"show": False, "reducer": ["sum"], "countRows": False, "fields": ""},
+        "sortBy": ([{"displayName": sort_by, "desc": sort_desc}] if sort_by else []),
+    }
+    return panel(
+        "table", title, description, unit="short", w=w, h=h, x=x, y=y, id=id,
+        defaults={"custom": {"align": "auto", "cellOptions": {"type": "auto"},
+                             "filterable": False, "inspect": False},
+                  "thresholds": _steps(thresholds()), "mappings": []},
+        field_overrides=field_overrides,
+        options=options,
+        targets=targets,
+        transformations=[drop_time, {"id": "merge", "options": {}}, organize],
+        query_scope=query_scope,
+        overrides=overrides,
+    )
+
+
 def scorecard(title, columns, *, description, id, overview="ton-overview",
               w=24, h=8, x=None, y=None, overrides=None):
     """A native table, one row per (job, instance), one thresholded column per health dimension.
@@ -989,6 +1100,7 @@ __all__ = [
     "line", "of_target_bands", "patch", "per_node_timeseries", "plain_stat", "rate", "ratio",
     "raw_panel", "recent_max", "reference_line", "rename_by_regex", "scorecard", "sel",
     "same_reporters", "series_style", "slot_variable", "stacked_timeseries", "standard_variables", "summed",
-    "table_legend", "tail_max_panel", "threshold_lines", "thresholds", "top_keys", "top_peak",
+    "summary_column", "summary_table", "table_legend", "tail_max_panel", "threshold_lines",
+    "thresholds", "top_keys", "top_peak",
     "top_total", "unstacked_marker", "unstacked_total", "worker_occupancy", "worst_node_stat",
 ]
