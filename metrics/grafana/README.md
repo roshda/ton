@@ -130,9 +130,11 @@ uses the same zero-centred grammar as the devnet log dashboard: additive outer w
 above zero, while explicit external waiting and otherwise unattributed waiting stack below it.
 Nested transaction/preliminary-storage timers remain outside that stack so they cannot be counted
 twice. A matching CPU stack makes computation visible separately, and the slot timeline shows only
-five median milestones with zero fixed at scheduled slot start. Chain state, history, block flow,
-deep phase/node attribution, consensus tails, propagation, and external-message panels remain in
-collapsed diagnostic rows.
+five median milestones with zero fixed at scheduled slot start. The collapsed diagnostics are
+organized by the question being investigated: chain health history, block-flow outcomes,
+collation, validation, block workload/storage, consensus/finality, propagation, external-message
+flow, and mempool health. The overview row owns current chain health, so duplicate instant
+chain-state cards are deliberately absent here.
 
 A single-value **Chain** selector controls the detailed activity, production, and
 external-execution panels, so masterchain and shardchain never share a graph. Masterchain rate is
@@ -152,14 +154,11 @@ backlog, and oldest-entry age. Its stages are correlated signals, not a conserva
 Applied-external rates are medians of reporters whose absolute masterchain age is under 120 seconds;
 shardchain observations additionally require shard-client lag of at most two blocks. This rejects
 normal catch-up and future-skewed chain clocks, but the underlying counter still includes replay and
-is not protocol-wide chain truth. The collapsed chain-state cards are compact, instant summaries:
-gauges show the latest scrape, current flow rates use a fixed
-one-minute window, and deliberately smoothed ratios carry their window in the title (for example,
-10m). Their collapsed history row repeats them as normal time series with a visible Y-axis and
-Last/Min/Max values for diagnosis. Replicated age and lag histories combine worst, p95, median,
-average, and best (minimum) because their node spread is diagnostic. Block-rate histories instead
-show one chain-level series; selecting an individual reporter cannot redefine the blockchain. The
-discarded-candidate estimate is fleet-wide within the selected jobs and
+is not protocol-wide chain truth. The chain-health history row uses normal time series with a
+visible Y-axis and Last/Min/Max values for diagnosis. Replicated age and lag histories combine
+worst, p95, median, average, and best (minimum) because their node spread is diagnostic. Block-rate
+histories instead show one chain-level series; selecting an individual reporter cannot redefine
+the blockchain. The discarded-candidate estimate is fleet-wide within the selected jobs and
 intentionally ignores the instance selector because collators rotate. It renders no data during a
 partial metrics rollout rather than combining incompatible reporter populations. A curated block/state/storage
 perf panel keeps the relevant consensus-signature, cell, CellDB, state-application, serialization,
@@ -167,23 +166,22 @@ transaction-storage, RocksDB commit, and file-sync counters visible without top-
 deployment input used by target guides and budget ratios; block rate itself always comes from chain
 state and is never normalized by that input.
 
-The consensus-round row goes below block granularity: the collator-view timeline plots actual local
-events against their target slot start (negative is pre-roll, zero is slot start), stage p50/p95
-shows whether time went to collating, publishing, waiting for a certificate, voting, or applying,
-the per-node stage panel says on *which* node each step was slow, and slot handoff dead time says
-how much of the slot went nowhere at all — the gap between prior-slot local completion and starting
-the next collation, with pipelined handoffs counted as an explicit zero. Full blocks complete after
-local apply (including storage/fsync); empty/skipped slots complete at their certificate. Stages are attribution, not a
-partition of the slot: each is observed only by the nodes holding both of its timestamps, so
-`collate` and `publish` come from that slot's collator alone. The slot timeline is explicitly the
-local collator's path for winning full-block candidates: remote validators do not have its
-authoritative slot zero, and empty/losing candidates are absent. Its p95 before
-and after lines are independent zero-padded sides, not signed quantiles, and no quantile is stacked.
-Timeline and handoff distributions always pool all rotating collators in the selected jobs and
-ignore the Instance selector; retained extremes use that identical population while preserving the
-winning reporter's labels for attribution.
-Round outcomes add the empty-block and skipped-slot halves of the same handoff signature, averaged
-over the validators that actually observed rounds so a non-participating node cannot dilute them.
+The consensus/finality row intentionally has only four views. **Slot outcomes** shows terminal
+cadence against the configured target and accepted/empty/skipped shares, normalized per validator
+group so replica and shard counts cannot inflate it. **Finality position** shows p95 and the exact
+recent latest finality-certificate and local-apply positions as a percentage of the slot, where
+100% is slot end, and names the owner of the retained extreme. **Consensus stage stats** gives one
+row per stage with p50, p95, the slowest node's mean and sample count, plus an exact recent maximum
+and owner. **Slot handoff stats** gives the same compact median/p95/extreme grammar for dead time and
+pipeline head start. Distribution columns use a fixed five-minute window; exact maxima are retained
+for roughly 10–20 minutes.
+
+Consensus stages are attribution signals, not an additive partition of a round. Collation and
+publish are collator-only observations, later stages come from participating validators, and
+certificate stages include signing, quorum wait, local persistence, and possible fsync. Full-block
+handoff completion includes local apply/storage/fsync; empty and skipped slots complete at their
+certificate. Consensus distributions pool the selected jobs rather than obeying the Instance
+selector, while exact extremes preserve the responsible reporter for attribution.
 
 The same chain-scope/per-node pairing runs through block production: successful-event quantiles and
 exact recent maxima split by outcome show typical, p95, worst-success and worst-failure cases;

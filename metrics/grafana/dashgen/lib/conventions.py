@@ -572,6 +572,7 @@ def summary_column(name, expr, *, unit="short", thresholds=None, hidden=False):
 def summary_table(title, key_label, columns, *, description, id, key_name=None,
                   label_columns=(), exclude_labels=("__name__", "job", "node"),
                   key_mappings=(), sort_by=None, sort_desc=False,
+                  field_order=None,
                   query_scope="selected", w=12, h=8, x=None, y=None, overrides=None):
     """A compact instant summary, one row per value of ``key_label``.
 
@@ -583,8 +584,9 @@ def summary_table(title, key_label, columns, *, description, id, key_name=None,
 
     ``key_mappings`` is an ordered sequence (or insertion-ordered mapping) from raw key values to
     display text. It is a field value mapping rather than a transformation, so raw values remain
-    available to the merge and table sort. ``sort_by`` names a displayed column; omit it to retain
-    the merged frame's order.
+    available to the merge and table sort. ``field_order`` may interleave displayed numeric and
+    label columns; by default all numeric columns precede label context. ``sort_by`` names a
+    displayed column; omit it to retain the merged frame's order.
     """
     specs = [c if isinstance(c, SummaryColumn) else summary_column(*c) for c in columns]
     if not specs:
@@ -607,11 +609,23 @@ def summary_table(title, key_label, columns, *, description, id, key_name=None,
     if display_key != key_label:
         rename[key_label] = display_key
     rename.update({source: display for source, display in labels if source != display})
-    # Grafana applies ``indexByName`` to input field names before ``renameByName``. Keep the
-    # ordering keys in their source form; using the display names silently leaves label columns
-    # (an owner, for example) ahead of the value produced by the same frame.
-    source_order = ([key_label] + [f"Value #{ref}" for ref in refs]
-                    + [source for source, _ in labels])
+    # Grafana applies ``indexByName`` to input field names before ``renameByName``. Translate the
+    # caller's display-oriented order back to source fields; using display names directly silently
+    # leaves a renamed label (an owner, for example) in the wrong place.
+    displayed_fields = [display_key, *(spec.name for spec in specs),
+                        *(display for _, display in labels)]
+    if len(set(displayed_fields)) != len(displayed_fields):
+        raise ValueError(f"summary table {title!r}: displayed field names must be unique")
+    displayed_sources = dict(zip(
+        displayed_fields,
+        [key_label, *(f"Value #{ref}" for ref in refs), *(source for source, _ in labels)],
+    ))
+    displayed_order = (list(displayed_sources) if field_order is None else list(field_order))
+    if set(displayed_order) != set(displayed_sources) or len(displayed_order) != len(displayed_sources):
+        raise ValueError(
+            f"summary table {title!r}: field_order must contain every displayed field exactly once"
+        )
+    source_order = [displayed_sources[name] for name in displayed_order]
 
     # Instant frames are stamped independently. Leaving Time in place makes merge use it as a join
     # key and produces one sparse row per scrape timestamp instead of one complete category row.

@@ -8,7 +8,12 @@ from metrics.grafana.dashgen import (
     ton_network,
     ton_overview,
 )
-from metrics.grafana.dashgen.lib import FLEET_SPREAD_STYLES, fleet_spread
+from metrics.grafana.dashgen.lib import (
+    FLEET_SPREAD_STYLES,
+    fleet_spread,
+    summary_column,
+    summary_table,
+)
 from metrics.grafana.dashgen.lib.core import validate_dashboard
 
 BOARDS = (ton_actors, ton_blockchain, ton_network, ton_overview)
@@ -20,7 +25,27 @@ BLOCKCHAIN_GLANCE_PANELS = {
     63: "Collate CPU stats — mean per block — ${chain:text}",
     64: "Slot timeline — zero is slot start — ${chain:text}",
 }
-BLOCKCHAIN_LEGACY_ROWS = (100, 104, 101, 102, 106, 105, 103)
+BLOCKCHAIN_DIAGNOSTIC_ROWS = (
+    (104, "Chain health history"),
+    (101, "Block flow & production outcomes"),
+    (102, "Collation diagnostics"),
+    (108, "Validation diagnostics"),
+    (109, "Block workload & storage"),
+    (106, "Consensus & finality"),
+    (105, "Block propagation"),
+    (103, "External message flow"),
+    (110, "Mempool diagnostics"),
+)
+BLOCKCHAIN_DIAGNOSTIC_PANELS = {
+    102: [8, 47, 49, 51, 53],
+    108: [56, 48, 50, 52, 54],
+    109: [37, 23, 24, 38],
+    106: [43, 41, 55, 42],
+    105: [39, 40],
+    103: [25, 26, 29, 10, 11],
+    110: [27, 28, 30, 12],
+}
+BLOCKCHAIN_REMOVED_PANELS = {1, 2, 4, 7, 9, 20, 21, 22, 46, 57}
 
 
 def panels(dashboard):
@@ -53,15 +78,41 @@ class DashboardGenerationTest(unittest.TestCase):
         self.assertEqual(rows[0]["id"], 107)
         self.assertEqual(rows[0]["title"], "Block production at a glance")
         self.assertFalse(rows[0]["collapsed"])
-        self.assertEqual([row["id"] for row in rows[1:]], list(BLOCKCHAIN_LEGACY_ROWS))
+        self.assertEqual(
+            [(row["id"], row["title"]) for row in rows[1:]],
+            list(BLOCKCHAIN_DIAGNOSTIC_ROWS),
+        )
         self.assertTrue(all(row["collapsed"] for row in rows[1:]))
+
+    def test_blockchain_diagnostics_are_small_and_have_one_subject_per_row(self):
+        dashboard = ton_blockchain.build()
+        rows = {panel["id"]: panel for panel in dashboard["panels"]
+                if panel["type"] == "row"}
+
+        for row_id, item in rows.items():
+            if row_id == 107:
+                continue
+            with self.subTest(row=row_id):
+                limit = 6 if row_id == 104 else 5
+                self.assertLessEqual(len(item["panels"]), limit)
+        for row_id, panel_ids in BLOCKCHAIN_DIAGNOSTIC_PANELS.items():
+            with self.subTest(row=row_id):
+                self.assertEqual([panel["id"] for panel in rows[row_id]["panels"]], panel_ids)
+
+    def test_blockchain_redundant_chain_tiles_and_old_diagnostics_are_gone(self):
+        dashboard = ton_blockchain.build()
+        all_panels = list(panels(dashboard))
+        ids = {panel["id"] for panel in all_panels}
+
+        self.assertNotIn(100, ids)
+        self.assertTrue(BLOCKCHAIN_REMOVED_PANELS.isdisjoint(ids))
 
     def test_blockchain_collapsed_diagnostics_open_directly_below_their_row(self):
         dashboard = ton_blockchain.build()
         rows = {panel["id"]: panel for panel in dashboard["panels"]
                 if panel["type"] == "row"}
 
-        for row_id in BLOCKCHAIN_LEGACY_ROWS:
+        for row_id, _ in BLOCKCHAIN_DIAGNOSTIC_ROWS:
             with self.subTest(row=row_id):
                 item = rows[row_id]
                 self.assertTrue(item["collapsed"])
@@ -97,6 +148,36 @@ class DashboardGenerationTest(unittest.TestCase):
                     list(panel["transformations"][-1]["options"]["indexByName"]),
                     ["clock", "Value #A", "Value #B", "Value #C", "instance"],
                 )
+
+    def test_summary_table_field_order_uses_display_names_but_emits_source_names(self):
+        panel = summary_table(
+            "Ordered summary",
+            "stage",
+            [summary_column("p95", "vector(1)")],
+            id=999,
+            key_name="Stage",
+            label_columns=(("instance", "owner"),),
+            field_order=("Stage", "owner", "p95"),
+            description="Test table ordering.",
+        )
+
+        self.assertEqual(
+            list(panel["transformations"][-1]["options"]["indexByName"]),
+            ["stage", "instance", "Value #A"],
+        )
+
+    def test_summary_table_rejects_incomplete_or_ambiguous_display_fields(self):
+        base = {
+            "title": "Invalid summary",
+            "key_label": "stage",
+            "columns": [summary_column("p95", "vector(1)")],
+            "id": 999,
+            "description": "Test validation.",
+        }
+        with self.assertRaisesRegex(ValueError, "every displayed field exactly once"):
+            summary_table(**base, field_order=())
+        with self.assertRaisesRegex(ValueError, "displayed field names must be unique"):
+            summary_table(**base, label_columns=(("instance", "p95"),))
 
     def test_blockchain_glance_stacks_are_additive_outer_collation_work(self):
         built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
@@ -148,6 +229,87 @@ class DashboardGenerationTest(unittest.TestCase):
         self.assertNotIn("mean", legend_text)
         self.assertLessEqual(len(panel["targets"]), 4)
 
+    def test_consensus_row_has_one_compact_owner_attributed_surface_per_question(self):
+        dashboard = ton_blockchain.build()
+        row = next(panel for panel in dashboard["panels"] if panel["id"] == 106)
+        children = {panel["id"]: panel for panel in row["panels"]}
+
+        self.assertEqual(list(children), [43, 41, 55, 42])
+        for panel in children.values():
+            self.assertIn('job=~"$job"', expressions(panel))
+            self.assertNotIn("$instance", expressions(panel))
+        for panel_id in (41, 55, 42):
+            self.assertEqual(children[panel_id]["type"], "table")
+
+        metric_owner = {
+            "ton_consensus_collator_slot_mark_seconds": 41,
+            "ton_consensus_collator_slot_mark_recent_max_seconds": 41,
+            "ton_consensus_stage_seconds": 55,
+            "ton_consensus_stage_recent_max_seconds": 55,
+            "ton_consensus_slot_gap_seconds": 42,
+            "ton_consensus_slot_lead_seconds": 42,
+            "ton_consensus_slot_gap_recent_max_seconds": 42,
+            "ton_consensus_slot_lead_recent_max_seconds": 42,
+            "ton_consensus_rounds_total": 43,
+        }
+        for metric, owner in metric_owner.items():
+            with self.subTest(metric=metric):
+                self.assertEqual(
+                    [panel_id for panel_id, panel in children.items()
+                     if metric in expressions(panel)],
+                    [owner],
+                )
+
+    def test_consensus_round_outcomes_are_fixed_window_per_group(self):
+        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 43)
+        query_text = expressions(panel)
+
+        self.assertIn("ton_consensus_rounds_total", query_text)
+        self.assertIn("ton_validator_groups", query_text)
+        self.assertIn("[5m]", query_text)
+        self.assertNotIn("$__rate_interval", query_text)
+        self.assertIn(" / on (job, instance) group_left () ", query_text)
+        self.assertIn("avg by (outcome)", query_text)
+
+    def test_consensus_finality_summary_is_p95_and_recent_worst_for_final_marks(self):
+        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 41)
+        query_text = expressions(panel)
+
+        self.assertIn('mark=~"finalize_cert|apply"', query_text)
+        self.assertIn("histogram_quantile(0.95", query_text)
+        self.assertNotIn("histogram_quantile(0.5", query_text)
+        self.assertIn("ton_consensus_collator_slot_mark_recent_max_seconds", query_text)
+        self.assertIn("job, instance", query_text)
+        self.assertIn("max_owner", query_text)
+
+    def test_consensus_stage_summary_keeps_tails_slow_mean_samples_and_two_owners(self):
+        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 55)
+        query_text = expressions(panel)
+
+        self.assertEqual(len(panel["targets"]), 5)
+        self.assertIn("histogram_quantile(0.5", query_text)
+        self.assertIn("histogram_quantile(0.95", query_text)
+        self.assertIn("ton_consensus_stage_seconds_sum", query_text)
+        self.assertIn("ton_consensus_stage_seconds_count", query_text)
+        self.assertIn("increase(ton_consensus_stage_seconds_count", query_text)
+        self.assertIn("ton_consensus_stage_recent_max_seconds", query_text)
+        self.assertIn("topk by (stage) (1", query_text)
+        self.assertIn("slow_owner", query_text)
+        self.assertIn("max_owner", query_text)
+
+    def test_consensus_handoff_summary_keeps_both_sides_and_recent_owners(self):
+        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 42)
+        query_text = expressions(panel)
+
+        self.assertEqual(len(panel["targets"]), 3)
+        for side in ("slot_gap", "slot_lead"):
+            self.assertIn(f"ton_consensus_{side}_seconds", query_text)
+            self.assertIn(f"ton_consensus_{side}_recent_max_seconds", query_text)
+        self.assertIn("histogram_quantile(0.5", query_text)
+        self.assertIn("histogram_quantile(0.95", query_text)
+        self.assertIn("job, instance", query_text)
+        self.assertIn("max_owner", query_text)
+
     def test_fleet_spread_is_the_complete_attributed_house_shape(self):
         spread = fleet_spread("per_node_reading")
         self.assertEqual(
@@ -188,79 +350,61 @@ class DashboardGenerationTest(unittest.TestCase):
                 self.assertTrue(overlays)
                 self.assertTrue(all("@ end()" in query["expr"] for query in overlays))
 
-    def test_chain_truth_panels_do_not_read_instance(self):
-        expected = {
-            ton_overview: {16, 20, 21, 23, 25, 30},
-            ton_blockchain: {1, 5, 8, 20, 21, 22, 23, 24, 26, 29, 31, 33, 35, 36,
-                             37, 41, 42, 43, 55, 56},
-        }
-        for module, panel_ids in expected.items():
-            built = {panel["id"]: panel for panel in panels(module.build())}
-            for panel_id in panel_ids:
-                with self.subTest(board=module.__name__, panel=panel_id):
-                    self.assertNotIn(
-                        "$instance",
-                        " ".join(query["expr"] for query in built[panel_id]["targets"]),
-                    )
+    def test_job_scoped_panels_do_not_read_instance(self):
+        for module in BOARDS:
+            for panel in panels({"panels": module.ROWS}):
+                if panel.get("_queryScope") != "job":
+                    continue
+                with self.subTest(board=module.__name__, panel=panel["id"]):
+                    self.assertNotIn("$instance", expressions(panel))
 
     def test_block_tail_panels_use_fixed_window_and_never_stack_quantiles(self):
-        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
-        for panel_id in (8, 42, 55, 56):
-            with self.subTest(panel=panel_id):
-                queries = [query["expr"] for query in built[panel_id]["targets"]
-                           if "histogram_quantile" in query["expr"]]
-                self.assertTrue(queries)
+        found = []
+        for panel in panels(ton_blockchain.build()):
+            queries = [query["expr"] for query in panel.get("targets", [])
+                       if "histogram_quantile" in query["expr"]]
+            if not queries:
+                continue
+            found.extend(queries)
+            with self.subTest(panel=panel["id"]):
                 self.assertTrue(all("[5m]" in expr for expr in queries))
                 self.assertTrue(all("$__rate_interval" not in expr for expr in queries))
-                self.assertEqual(
-                    built[panel_id]["fieldConfig"]["defaults"]["custom"]["stacking"]["mode"],
-                    "none",
-                )
-
-    def test_slot_timeline_is_collator_local_and_has_real_zero(self):
-        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 41)
-        expressions = " ".join(query["expr"] for query in panel["targets"])
-        self.assertIn("ton_consensus_collator_slot_mark_seconds", expressions)
-        self.assertNotIn("ton_consensus_collate_finish_offset_seconds", expressions)
-        self.assertIn("vector(0)", expressions)
-        self.assertIn("local collator", panel["description"])
-        histogram_queries = [query["expr"] for query in panel["targets"]
-                             if "ton_consensus_collator_slot_mark_seconds" in query["expr"]]
-        self.assertTrue(histogram_queries)
-        self.assertTrue(all("[5m]" in expr for expr in histogram_queries))
-        self.assertIn("ton_consensus_collator_slot_mark_recent_max_seconds", expressions)
-        self.assertTrue(any(query["refId"].startswith("ATTR") for query in panel["targets"]))
-
-    def test_slot_timeline_and_handoff_use_one_job_wide_population(self):
-        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
-        for panel_id in (41, 42):
-            with self.subTest(panel=panel_id):
-                expressions = " ".join(query["expr"] for query in built[panel_id]["targets"])
-                self.assertIn('job=~"$job"', expressions)
-                self.assertNotIn("$instance", expressions)
-                retained = [query["expr"] for query in built[panel_id]["targets"]
-                            if "recent_max_seconds" in query["expr"]]
-                self.assertTrue(retained)
-                self.assertTrue(all("job, instance" in expr for expr in retained))
+                if panel["type"] == "timeseries":
+                    self.assertEqual(
+                        panel["fieldConfig"]["defaults"]["custom"]["stacking"]["mode"],
+                        "none",
+                    )
+        self.assertTrue(found)
 
     def test_processing_tails_cover_cpu_and_exact_attributed_maxima(self):
-        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
-        for panel_id in (8, 56):
-            expressions = " ".join(query["expr"] for query in built[panel_id]["targets"])
-            self.assertIn('clock="cpu"', expressions)
-            self.assertIn('result="ok"', expressions)
-            self.assertNotIn('result="error"', expressions)
-        for panel_id in (51, 52, 57):
-            refs = {query["refId"] for query in built[panel_id]["targets"]}
-            self.assertTrue(any(ref.startswith("ATTR") for ref in refs))
+        all_panels = list(panels(ton_blockchain.build()))
+        built = {panel["id"]: panel for panel in all_panels}
+        tails = [panel for panel in all_panels
+                 if "ton_block_processing_duration_seconds_bucket" in expressions(panel)]
+        self.assertEqual(
+            {operation for panel in tails for operation in ("collate", "validate")
+             if f'operation="{operation}"' in expressions(panel)},
+            {"collate", "validate"},
+        )
+        for panel in tails:
+            query_text = expressions(panel)
+            self.assertIn("cpu", query_text)
+            self.assertIn('result="ok"', query_text)
+            self.assertNotIn('result="error"', query_text)
+
         for panel_id in (51, 52):
-            expressions = " ".join(query["expr"] for query in built[panel_id]["targets"])
-            self.assertIn('result="ok"', expressions)
-            self.assertIn('result="error"', expressions)
-        for panel_id in (53, 54):
-            panel = built[panel_id]
-            expressions = " ".join(query["expr"] for query in panel["targets"])
-            self.assertIn('result=~"ok|error"', expressions)
+            with self.subTest(panel=panel_id):
+                query_text = expressions(built[panel_id])
+                refs = {query["refId"] for query in built[panel_id]["targets"]}
+                self.assertIn('result="error"', query_text)
+                self.assertNotIn('result="ok"', query_text)
+                self.assertTrue(any(ref.startswith("ATTR") for ref in refs))
+
+        phase_maxima = [panel for panel in all_panels
+                        if "ton_block_processing_phase_recent_max_seconds" in expressions(panel)]
+        self.assertEqual({panel["id"] for panel in phase_maxima}, {53, 54})
+        for panel in phase_maxima:
+            self.assertIn('result=~"ok|error"', expressions(panel))
             self.assertTrue(all("{{result}}" in query.get("legendFormat", "")
                                 for query in panel["targets"]))
 

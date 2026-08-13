@@ -19,7 +19,6 @@ from .lib import (
     gauge,
     histogram_quantile,
     line,
-    of_target_bands,
     plain_stat,
     rate,
     ratio,
@@ -262,15 +261,6 @@ def evictions():
     return f"{removed} > 0"
 
 
-def collating(by):
-    """Collation seconds per block, with the wait for externals taken out."""
-    def phase(name):
-        return summed(by, stage("collate", node=bool(by and "instance" in by),
-                                phase=name, clock="elapsed", result="ok"))
-
-    return per_block(f"({phase('total')} - {phase('wait_externals')})", by=by)
-
-
 def collation_rate(metric):
     """A per-collation counter for the selected chain."""
     return f"rate({metric}{sel(**JOB, chain=CHAIN)}[{RATE}])"
@@ -357,25 +347,35 @@ def collated_externals(over=RATE, **labels):
     return f"rate(ton_collation_ext_messages_total{sel(**JOB, chain=CHAIN, **labels)}[{over}])"
 
 
-def validation_total(clock):
-    """One validator's seconds per validated block, on whichever validator is slowest."""
-    by = "job, instance"
-    return per_block(summed(by, stage("validate", node=True, phase="total", clock=clock,
-                                     result="ok")),
-                     by=by, kind="validated")
+def stage_node_observations(suffix):
+    """Fixed-five-minute consensus-stage observations kept per reporter."""
+    metric = f"ton_consensus_stage_seconds_{suffix}{sel(**JOB, chain=CHAIN)}"
+    return summed("stage, job, instance", f"rate({metric}[5m])")
 
 
-def stage_observations(suffix, by=None, **extra):
-    """One side of the consensus stage histogram - its `sum` or its `count` - as a rate."""
-    reporters = NODE if by and "instance" in by else JOB
-    counter = f"ton_consensus_stage_seconds_{suffix}{sel(**reporters, chain=CHAIN, **extra)}"
-    return summed(by, f"rate({counter}[{RATE}])")
+def stage_node_mean():
+    """Each node's five-minute mean for every stage it actually observed."""
+    return ratio(stage_node_observations("sum"), stage_node_observations("count"))
 
 
-def round_stage_node_mean():
-    """The same mean kept per node: which node is slow in which step of the round."""
-    by = "stage, job, instance"
-    return ratio(stage_observations("sum", by=by), stage_observations("count", by=by))
+def owner_labeled(expr, owner):
+    """Copy ``instance`` to a display label, then drop it so summary frames can merge."""
+    labeled = f'label_replace(({expr}), "{owner}", "$1", "instance", "(.*)")'
+    return f"max without (instance) ({labeled})"
+
+
+def slowest_stage_mean():
+    """Highest five-minute per-node mean for each stage, retaining that node as context."""
+    return owner_labeled(f"topk by (stage) (1, {stage_node_mean()})", "slow_owner")
+
+
+def slowest_stage_samples():
+    """Number of observations behind each slowest-node mean."""
+    metric = f"ton_consensus_stage_seconds_count{sel(**JOB, chain=CHAIN)}"
+    count = summed("stage, job, instance", f"increase({metric}[5m])")
+    slowest = f"topk by (stage) (1, {stage_node_mean()})"
+    selected = f"({count}) and on (stage, job, instance) ({slowest})"
+    return owner_labeled(selected, "slow_owner")
 
 
 def stage_quantile(q):
@@ -390,32 +390,11 @@ def stage_quantile(q):
     )
 
 
-def stage_recent_max():
-    """Each node's exact retained maximum consensus-stage observation."""
-    return gauge(
-        "ton_consensus_stage_recent_max_seconds",
-        "stage, job, instance",
-        agg="max",
-        chain=CHAIN,
-    )
-
-
-def slot_mark_observations(suffix, side, *, by="mark", over="5m"):
-    """One side of the slot-relative event histogram as a grouped counter rate."""
-    counter = f"ton_consensus_collator_slot_mark_seconds_{suffix}"
-    return summed(
-        by,
-        f"rate({counter}{sel(**JOB, chain=CHAIN, side=side)}[{over}])",
-    )
-
-
-def slot_mark_mean():
-    """Signed mean slot-relative position: after-slot mean minus before-slot mean."""
-    after = ratio(slot_mark_observations("sum", "after"),
-                  slot_mark_observations("count", "after"))
-    before = ratio(slot_mark_observations("sum", "before"),
-                   slot_mark_observations("count", "before"))
-    return f"({after}) - ({before})"
+def stage_recent_max_summary():
+    """Fleet exact recent maximum for each stage, retaining its node as table context."""
+    metric = "ton_consensus_stage_recent_max_seconds"
+    per_node = f"max by (stage, job, instance) ({metric}{sel(**JOB, chain=CHAIN)})"
+    return owner_labeled(f"topk by (stage) (1, {per_node})", "max_owner")
 
 
 def slot_mark_quantile(side, q, mark=None):
@@ -439,14 +418,12 @@ def slot_mark_median(mark=None):
     return f"({after}) - ({before})"
 
 
-def slot_mark_recent_max(side):
-    """Each collator's exact retained worst offset, over the same job scope as the tails."""
+def slot_mark_recent_max_summary(side, marks):
+    """Latest retained position for selected marks, keeping the responsible collator."""
     metric = "ton_consensus_collator_slot_mark_recent_max_seconds"
-    return summed(
-        "mark, job, instance",
-        f"{metric}{sel(**JOB, chain=CHAIN, side=side)}",
-        agg="max",
-    )
+    scope = sel(**JOB, chain=CHAIN, side=side, mark=marks)
+    per_node = f"max by (mark, job, instance) ({metric}{scope})"
+    return owner_labeled(f"topk by (mark) (1, {per_node})", "max_owner")
 
 
 def handoff_quantile(side, q):
@@ -455,30 +432,28 @@ def handoff_quantile(side, q):
                               **JOB, chain=CHAIN)
 
 
-def consensus_mean(family):
-    """Five-minute mean per observation of a chain-wide consensus duration histogram."""
-    def part(name):
-        counter = f"ton_consensus_{family}_seconds_{name}{sel(**JOB, chain=CHAIN)}"
-        return summed(None, f"rate({counter}[5m])")
-
-    return ratio(part("sum"), part("count"))
+def category_labeled(expr, label, value):
+    """Give an otherwise scalar vector a categorical label for a summary-table row."""
+    return f'label_replace(({expr}), "{label}", "{value}", "", "")'
 
 
-def handoff_mean(side):
-    """Seconds per handoff on one side of it: that side's seconds over the handoffs observed.
-
-    The sides are slot_gap - dead time after prior-slot local completion - and slot_lead, the head
-    start the next collation already had at that same moment. Full-block completion is local apply;
-    empty/skip completion is the certificate. Every handoff observes both and exactly one of them
-    is zero, so the two means are directly comparable and their difference is the signed mean.
-    """
-    return consensus_mean(side)
+def handoff_quantile_summary(q):
+    """Dead-time and head-start quantiles as two rows of one table."""
+    dead = category_labeled(handoff_quantile("slot_gap", q), "side", "dead_time")
+    lead = category_labeled(handoff_quantile("slot_lead", q), "side", "head_start")
+    return f"{dead} or {lead}"
 
 
-def handoff_recent_max(side):
-    """Per-node retained worst handoff side, over the same job scope as the tails."""
-    metric = f"ton_consensus_{side}_recent_max_seconds"
-    return summed("job, instance", f"{metric}{sel(**JOB, chain=CHAIN)}", agg="max")
+def handoff_recent_max_summary():
+    """Exact retained maximum for each handoff side, with collator ownership."""
+    def one(metric_suffix, side):
+        metric = f"ton_consensus_{metric_suffix}_recent_max_seconds"
+        per_node = f"max by (job, instance) ({metric}{sel(**JOB, chain=CHAIN)})"
+        worst = f"topk(1, {per_node})"
+        with_side = category_labeled(worst, "side", side)
+        return owner_labeled(with_side, "max_owner")
+
+    return f"{one('slot_gap', 'dead_time')} or {one('slot_lead', 'head_start')}"
 
 
 def below_zero(expr):
@@ -486,18 +461,26 @@ def below_zero(expr):
     return f"-1 * ({expr})"
 
 
-def round_outcomes():
-    """Rounds per second by outcome, averaged over the validators that took part in rounds.
+def round_outcome_rate():
+    """Five-minute terminal-round rate per validator group, averaged across validators."""
+    rounds = f"rate(ton_consensus_rounds_total{sel(**JOB, chain=CHAIN)}[5m])"
+    observed = summed("outcome, job, instance", rounds)
+    groups = f"avg_over_time(ton_validator_groups{sel(**JOB, chain=CHAIN)}[5m])"
+    group_count = summed("job, instance", groups, agg="max")
+    per_group = f"{observed} / on (job, instance) group_left () ({group_count} > 0)"
+    return summed("outcome", per_group, agg="avg")
 
-    Every exporter emits all six outcome cells from boot, zeros included, so a plain average over
-    nodes is divided by the whole fleet: a fullnode that never sees a round, or a validator of the
-    other chain, would silently pull the rate down as it joins. Only nodes actually observing
-    rounds for this chain are averaged over.
-    """
-    body = f"rate(ton_consensus_rounds_total{sel(**JOB, chain=CHAIN)}[{RATE}])"
-    taking_part = f"{summed('job, instance', body)} > 0"
-    return summed("outcome", f"{summed('outcome, job, instance', body)}"
-                             f" and on (job, instance) ({taking_part})", agg="avg")
+
+def round_terminal_rate():
+    """Certified terminal slots per second for one average validator group."""
+    return summed(None, round_outcome_rate())
+
+
+def round_outcome_share():
+    """How the certified terminal slots split between block, empty, and skipped outcomes."""
+    outcomes = round_outcome_rate()
+    terminal = summed(None, outcomes)
+    return f"{outcomes} / on () group_left () ({terminal} > 0)"
 
 
 SPREAD_STYLES = FLEET_SPREAD_STYLES
@@ -521,6 +504,40 @@ VARIABLES = [
         ),
     ),
 ]
+
+
+def production_diagnostic_rows(panels):
+    """Partition production detail by operator question, with no mixed grab-bag row."""
+    specs = (
+        ("Collation diagnostics", 102, (8, 47, 49, 51, 53)),
+        ("Validation diagnostics", 108, (56, 48, 50, 52, 54)),
+        ("Block workload & storage", 109, (37, 23, 24, 38)),
+    )
+    by_id = {panel["id"]: panel for panel in panels}
+    expected = {panel_id for _, _, ids in specs for panel_id in ids}
+    if set(by_id) != expected:
+        raise ValueError("production diagnostic panel registry is incomplete")
+    return [
+        row(title, id=row_id, collapsed=True, panels=[by_id[panel_id] for panel_id in ids])
+        for title, row_id, ids in specs
+    ]
+
+
+def external_message_rows(panels):
+    """Separate end-to-end message flow from node-local mempool health."""
+    specs = (
+        ("External message flow", 103, (25, 26, 29, 10, 11)),
+        ("Mempool diagnostics", 110, (27, 28, 30, 12)),
+    )
+    by_id = {panel["id"]: panel for panel in panels}
+    expected = {panel_id for _, _, ids in specs for panel_id in ids}
+    if set(by_id) != expected:
+        raise ValueError("external-message panel registry is incomplete")
+    return [
+        row(title, id=row_id, collapsed=True, panels=[by_id[panel_id] for panel_id in ids])
+        for title, row_id, ids in specs
+    ]
+
 
 ROWS = [
     row("Block production at a glance", id=107, panels=[
@@ -633,104 +650,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("Chain state", id=100, collapsed=True, panels=[
-        plain_stat(
-            "Masterchain block rate (of target)", f"({masterchain_rate('1m')}) * {SLOT}",
-            id=1, scope="the whole chain", unit="percentunit", decimals=2, w=4,
-            query_scope="job",
-            thresholds=of_target_bands(),
-            description=(
-                "Canonical masterchain-head advance over the last minute, evaluated now: the "
-                "highest applied seqno observed across the selected jobs is compared with the "
-                "highest head one minute earlier. This is one chain-level value, intentionally "
-                "independent of Instance and validator count. During a mixed-version rollout, it "
-                "uses this head only when every applied-block reporter also exports it; otherwise "
-                "it falls back to the median duplicate applied-block stream. The measured rate is "
-                "objective chain state; Slot (s) supplies only configured target context (target = "
-                "1 / slot). Shown as fraction of the configured target (1/$slot_seconds). Raw "
-                "blk/s = value ÷ $slot_seconds; absolute rate lives on the ton-blockchain history "
-                "row."
-            ),
-        ),
-        worst_node_stat(
-            "Masterchain age", summed("job, instance", MASTERCHAIN_AGE, agg="max"),
-            id=2, drill=SELF, unit="s", decimals=1, w=4,
-            thresholds=thresholds(("yellow", 30), ("red", 120)),
-            description=(
-                "Worst positive age of the last applied masterchain block across nodes (worst "
-                "node). A synced node tracks block time closely; a climbing value means a stalled "
-                "or syncing node. Yellow at 30 s and red at 120 s are conservative "
-                "deployment-neutral guides; tighten them for faster networks. Negative/future "
-                "clock skew is clamped to zero, so this is a staleness signal rather than a "
-                "clock-skew alarm."
-            ),
-        ),
-        worst_node_stat(
-            "Shard lag", summed("job, instance", SHARD_LAG, agg="max"),
-            id=4, drill=SELF, unit="short", w=4,
-            thresholds=thresholds(("yellow", 5), ("red", 20)),
-            description=(
-                "How many masterchain blocks the shard client trails the masterchain by "
-                "(ton_masterchain_seqno - ton_shardclient_seqno, worst node). This is basechain "
-                "processing lag: 0-2 is normal transient; sustained growth means shard blocks are "
-                "applied slower than masterchain progresses, and basechain state (accounts, "
-                "liteserver answers) goes stale even while MC block age looks healthy. Shard "
-                "topology and this node's validator-group membership are exposed separately by "
-                "ton_active_shards and ton_validator_groups."
-            ),
-        ),
-        plain_stat(
-            "Shard block rate per shard (of target)",
-            f"({shard_rate('1m')}) * {SLOT}"
-            f" / clamp_min(avg(avg_over_time(ton_active_shards{JOB_SEL}[1m])), 1)",
-            id=20, scope="the median node", unit="percentunit", decimals=0, w=4,
-            query_scope="job",
-            thresholds=of_target_bands(),
-            description=(
-                "Canonical shard blocks applied over the last minute, divided across the active "
-                "shards and shown as each shard's share of its configured slot rate — the same "
-                "of-target reading as the masterchain tile, so red means shards run below "
-                "target. There is no single shardchain seqno, so each healthy node supplies the "
-                "same canonical applied-block stream and the median reconciles those duplicate "
-                "observations; the aggregate is then normalized by the active-shard count. Raw "
-                "blocks/s stay on the history panel below. This chain-level value intentionally "
-                "ignores Instance and is never summed or normalized by validator count."
-            ),
-        ),
-        plain_stat(
-            "Shard collation budget", collation_budget("1m"),
-            id=21, scope="every collator in the fleet", unit="percentunit", decimals=0, w=4,
-            query_scope="job",
-            thresholds=thresholds(("yellow", 0.75), ("red", 1.0)),
-            description=(
-                "Elapsed collation time per produced shard block over the last minute, evaluated "
-                "now and divided by the configured Slot (s). Numerator and denominator are fleet "
-                "sums because exactly one node collates each block. This chain-wide signal follows "
-                "Job but intentionally ignores Instance because collators rotate. At 100%, "
-                "collation alone exhausts the configured slot. Excludes wait_externals: time "
-                "awaiting the external-message queue, including deliberate slot pacing and queue "
-                "fetches. It is idle wait rather than measured collation work; on a fast build it "
-                "can dominate elapsed time and fake a full budget. No successful collation in the "
-                "window renders No data."
-            ),
-        ),
-        plain_stat(
-            "Shard candidates discarded (10m)", discarded_share("10m"),
-            id=22, scope="the whole chain", unit="percentunit", decimals=0, w=4,
-            query_scope="job",
-            thresholds=thresholds(("yellow", 0.15), ("red", 0.3)),
-            description=(
-                "Fleet-wide 10-minute estimate of successfully collated shard candidates that did "
-                "not become applied blocks. Applied rate is the median across reporting nodes; "
-                "successful collations are summed across rotating collators. This signal follows "
-                "the job selector but intentionally ignores the instance selector, because "
-                "selecting only part of the rotating collator set makes the comparison invalid. No "
-                "successful collation or incomplete collated-block coverage during a rolling "
-                "upgrade renders No data, not a false 0%."
-            ),
-        ),
-    ]),
-    row("Chain state history", id=104, collapsed=True, panels=[
+    row("Chain health history", id=104, collapsed=True, panels=[
         chain_timeseries(
             "Masterchain block rate — history",
             line("chain", masterchain_rate("1m")),
@@ -746,8 +666,8 @@ ROWS = [
                 "validator count. During a mixed-version rollout, it uses this head only when "
                 "every applied-block reporter also exports it; otherwise it falls back to the "
                 "median duplicate applied-block stream. The dashed guide is the configured target "
-                "(1 / Slot (s)); it does not alter the measured rate. The card above shows the "
-                "same measured value at now."
+                "(1 / Slot (s)); it does not alter the measured rate. Current chain-health cards "
+                "live on TON Overview."
             ),
         ),
         fleet_timeseries(
@@ -764,8 +684,8 @@ ROWS = [
                 "An offline target disappears; check the Overview offline-target card alongside "
                 "this panel. Negative/future clock skew is clamped to zero, so best is not a "
                 "clock-skew alarm. Yellow at 30 s and red at 120 s are conservative "
-                "deployment-neutral guides; tighten them for faster networks. The card above "
-                "remains the worst value at now."
+                "deployment-neutral guides; tighten them for faster networks; TON Overview owns "
+                "the current worst-value card."
             ),
         ),
         chain_timeseries(
@@ -778,7 +698,7 @@ ROWS = [
                 "across active shards. There is no single shardchain seqno, so the median only "
                 "reconciles duplicate observations from healthy nodes; it does not average "
                 "different chains. This chain-level series intentionally ignores Instance and "
-                "validator count. The card above shows the same value at now."
+                "validator count; TON Overview owns the current chain-rate card."
             ),
         ),
         fleet_timeseries(
@@ -794,7 +714,7 @@ ROWS = [
                 "are excluded; with a small selection p95 nearly follows max. An offline target "
                 "disappears; check the Overview offline-target card alongside this panel. "
                 "Sustained growth makes basechain state stale even when masterchain age is "
-                "healthy. The card above remains the worst value at now."
+                "healthy; TON Overview owns the current worst-value card."
             ),
         ),
         chain_timeseries(
@@ -808,8 +728,8 @@ ROWS = [
                 "divided by the configured Slot (s). Numerator and denominator are fleet sums "
                 "because exactly one node collates each block. This chain-wide signal follows Job "
                 "but intentionally ignores Instance because collators rotate. At 100%, collation "
-                "alone exhausts the configured slot. The card above is the value at now; this "
-                "panel shows the same signal over the selected dashboard range. Excludes "
+                "alone exhausts the configured slot. TON Overview owns the current card; this "
+                "panel shows the signal over the selected dashboard range. Excludes "
                 "wait_externals: time awaiting the external-message queue, including deliberate "
                 "slot pacing and queue fetches. It is idle wait rather than measured collation "
                 "work; on a fast build it can dominate elapsed time and fake a full budget. No "
@@ -829,12 +749,12 @@ ROWS = [
                 "the job selector but intentionally ignores the instance selector, because "
                 "selecting only part of the rotating collator set makes the comparison invalid. No "
                 "successful collation or incomplete collated-block coverage during a rolling "
-                "upgrade renders No data, not a false 0%. The card above is the value at now; this "
-                "panel shows the same signal over the selected dashboard range."
+                "upgrade renders No data, not a false 0%. TON Overview owns the current card; "
+                "this panel shows the signal over the selected dashboard range."
             ),
         ),
     ]),
-    row("Block activity", id=101, collapsed=True, panels=[
+    row("Block flow & production outcomes", id=101, collapsed=True, panels=[
         chain_timeseries(
             "Block flow (chain-wide) — ${chain:text}",
             line("node-applied (replica median)",
@@ -892,33 +812,9 @@ ROWS = [
             ),
         ),
     ]),
-    row("Block production — detailed attribution", id=102, collapsed=True, panels=[
+    *production_diagnostic_rows([
         chain_timeseries(
-            "Collation time per block vs slot — ${chain:text}",
-            line("{{job}} / {{instance}}", collating("job, instance")),
-            line("any collator (chain)", collating(None)),
-            line("slot budget", f"vector({SLOT})"),
-            scope="each collator, and the fleet as one", unit="s", id=7, h=9,
-            query_scope="mixed",
-            axis_label="seconds / block",
-            styles=[reference_line("slot budget"),
-                    series_style("any collator (chain)", width=2, fill=0, color="light-blue")],
-            description=(
-                "Elapsed collation time per produced block. Per-validator series show only windows "
-                "where that node held the collation slot — sparse dots during rotation or low load "
-                "are normal, and gaps after restarts are real. The solid \"any collator (chain)\" "
-                "line is the continuous chain-wide value over ALL collators — it deliberately "
-                "ignores the instance filter (per-validator dots respect it), so a filtered view "
-                "cannot fake a chain outage; if that line stops while blocks flow, something is "
-                "actually wrong. Dashed red = the configured Slot (s): any collator above it "
-                "cannot sustain that target block rate. Excludes wait_externals: time awaiting the "
-                "external-message queue, including deliberate slot pacing and queue fetches. It is "
-                "idle wait rather than measured collation work; on a fast build it can dominate "
-                "elapsed time and fake a full budget."
-            ),
-        ),
-        chain_timeseries(
-            "Collation event tails (5m) — ${chain:text}",
+            "Collation latency history (5m) — ${chain:text}",
             *[line(f"{clock} p{int(q * 100)}", processing_quantile("collate", clock, q))
               for clock in ("elapsed", "real", "cpu") for q in (0.5, 0.95)],
             line("slot budget", f"vector({SLOT})"),
@@ -943,25 +839,6 @@ ROWS = [
                 "timer scope is still active at failure reporting."
             ),
         ),
-        fleet_timeseries(
-            "Validation mean totals per block — ${chain:text}",
-            *[attributed(f"{clock} mean", validation_total(clock))
-              for clock in ("elapsed", "real", "cpu")],
-            line("slot budget", f"vector({SLOT})"),
-            unit="s", id=9, h=9,
-            fill=0, line_width=1, axis_label="seconds / validation",
-            legend=table_legend("lastNotNull", "max", sort=None, placement="right"),
-            styles=[reference_line("slot budget")],
-            description=(
-                "Worst validator's mean time per successful validation, with stable node "
-                "attribution for end-to-end elapsed, attributed real work and process CPU. The "
-                "three worst lines can belong to different nodes. Elapsed minus real exposes "
-                "untimed waits; real rising without CPU exposes blocking or descheduling, while "
-                "real and CPU rising together points to computation. Use the event-tail and retained-max "
-                "panels below for p50, p95 and a single worst event. No successful validation in "
-                "the window renders No data."
-            ),
-        ),
         stacked_timeseries(
             "Collation nested work (per block) — ${chain:text}",
             line("{{phase}}", share_of_block(summed("phase", stage(
@@ -983,7 +860,7 @@ ROWS = [
             ),
         ),
         chain_timeseries(
-            "Validation event tails (5m) — ${chain:text}",
+            "Validation latency history (5m) — ${chain:text}",
             *[line(f"{clock} p{int(q * 100)}", processing_quantile("validate", clock, q))
               for clock in ("elapsed", "real", "cpu") for q in (0.5, 0.95)],
             line("slot budget", f"vector({SLOT})"),
@@ -1072,41 +949,37 @@ ROWS = [
             ),
         ),
         fleet_timeseries(
-            "Collation exact recent maxima — ${chain:text}",
-            *[attributed(f"{clock} {label} retained max",
-                         processing_recent_max("collate", clock, result))
-              for result, label in (("ok", "success"), ("error", "failed/retry"))
+            "Failed/retry collation maxima — ${chain:text}",
+            *[attributed(f"{clock} failed/retry max",
+                         processing_recent_max("collate", clock, "error"))
               for clock in ("elapsed", "real", "cpu")],
             unit="s", id=51, h=9,
             axis_label="seconds / collation", fill=0,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
-                "Exact per-attempt maxima retained by each node for roughly 10–20 minutes, then "
-                "collapsed to the fleet worst with stable node attribution. Success and "
-                "failed/retry attempts stay separate, so an expensive discarded internal retry "
-                "cannot disappear from the success-only p50/p95 above. Elapsed, real, and CPU "
-                "maxima may belong to different nodes and attempts; the hidden rows name their "
-                "range owners. Error real/CPU are best-effort when a timer scope was still active "
-                "at failure reporting. Retention expires in generation-boundary cliffs."
+                "Exact maxima for failed or discarded internal collation attempts, retained by "
+                "each node for roughly 10–20 minutes and collapsed to the fleet worst with stable "
+                "node attribution. Successful maxima already live in the compact summary above; "
+                "this panel exists only so expensive retries cannot disappear from success-only "
+                "p50/p95. Elapsed, real and CPU maxima may belong to different nodes and attempts. "
+                "Error real/CPU are best-effort when a timer scope was still active at reporting."
             ),
         ),
         fleet_timeseries(
-            "Validation exact recent maxima — ${chain:text}",
-            *[attributed(f"{clock} {label} retained max",
-                         processing_recent_max("validate", clock, result))
-              for result, label in (("ok", "success"), ("error", "failed"))
+            "Failed validation maxima — ${chain:text}",
+            *[attributed(f"{clock} failed max",
+                         processing_recent_max("validate", clock, "error"))
               for clock in ("elapsed", "real", "cpu")],
             unit="s", id=52, h=9,
             axis_label="seconds / validation", fill=0,
             legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
             description=(
-                "Exact per-attempt validation maxima retained per node for roughly 10–20 minutes, "
-                "with successful and failed validations kept as separate lines. The visible lines "
-                "are the fleet worst and the hidden rows name the nodes that owned them over the "
-                "visible range. This catches a single pathological success or failure that a mean "
-                "or p95 may hide; compare elapsed, real and CPU to separate untimed waits, blocking, "
-                "and computation. Error real/CPU are best-effort when a timer scope was still active. "
-                "Retention expires in generation-boundary cliffs."
+                "Exact failed-validation maxima retained per node for roughly 10–20 minutes. The "
+                "visible lines are the fleet worst and hidden rows name their validators. "
+                "Successful maxima already live in the compact summary above, so this panel only "
+                "preserves pathological failures that a success distribution cannot show. Compare "
+                "elapsed, real and CPU to separate untimed waits, blocking and computation. Error "
+                "real/CPU are best-effort when a timer scope was still active."
             ),
         ),
         agg_timeseries(
@@ -1202,179 +1075,116 @@ ROWS = [
             ),
         ),
     ]),
-    row("Consensus round — detailed slot analysis", id=106, collapsed=True, panels=[
-        fleet_timeseries(
-            "Collator-view timeline: zero is target slot start — ${chain:text}",
-            line("{{mark}} median", slot_mark_median()),
-            line("{{mark}} mean", slot_mark_mean()),
-            line("{{mark}} after-zero p95", slot_mark_quantile("after", 0.95)),
-            line("{{mark}} before-zero p95", below_zero(slot_mark_quantile("before", 0.95))),
-            attributed("{{mark}} worst late", slot_mark_recent_max("after"), key="mark"),
-            attributed("{{mark}} worst early", slot_mark_recent_max("before"), key="mark",
-                       shown=below_zero(summed("mark", slot_mark_recent_max("before"), agg="max"))),
-            line("zero", "vector(0)"),
-            line("slot budget", f"vector({SLOT})"),
-            unit="s", id=41, w=24, h=11, fill=0, line_width=2,
-            axis_label="seconds from slot start", min=None,
-            legend=table_legend("lastNotNull", "min", "max", sort=None, placement="right"),
-            styles=[reference_line("slot budget"),
-                    series_style("zero", width=1, fill=0, dash=(3, 3), color="gray"),
-                    series_style(".* p95", regex=True, width=1, dash=(6, 4))],
-            description=(
-                "Actual event positions relative to the scheduled start of the slot being "
-                "collated: zero is that target slot start, negative means the event occurred in "
-                "the pre-roll, and positive means it occurred after the slot began. This is the "
-                "local collator's path for winning full-block candidates only — empty, losing and "
-                "abandoned candidates are not in this latency population. It must not be read as "
-                "a cross-validator timeline, "
-                "because remote validators do not carry the collator's authoritative slot zero. "
-                "Median is signed: because both sides contain the identical population, only one "
-                "side can have a positive median; their difference is valid. The mean is the "
-                "after-side mean minus the before-side mean. The "
-                "paired histograms cannot contain negative samples, so both sides receive every "
-                "event with the opposite side explicitly zero-padded: 'after-zero p95' is the p95 "
-                "lateness with early events entered as zero; 'before-zero p95' is drawn negative "
-                "and is the p95 earliness with late events entered as zero. They are independent "
-                "one-sided quantiles, never subtracted, stacked, or added. The worst late/early "
-                "lines are exact per-event retained extrema for roughly 10–20 minutes; hidden "
-                "tooltip rows identify their range-dominant collators, and opposite sides may "
-                "belong to different events. Marks progress from collation start/finish "
-                "through local candidate receipt and validation, votes/certificates, then local "
-                "apply. Missing local marks simply have no sample. Every series pools the same "
-                "rotating-collator population across the selected jobs and intentionally ignores "
-                "the Instance selector; exact extremes retain job/instance labels only for "
-                "attribution. The signed mean and both p95 sides use the same fixed five-minute "
-                "window so zooming cannot redefine them."
-            ),
-        ),
-        agg_timeseries(
-            "Round stage per node — ${chain:text}",
-            agg_line(round_stage_node_mean(), key="stage"),
-            line("slot budget", f"vector({SLOT})"),
-            unit="s", id=46, w=24, h=8,
-            axis_label="seconds / round", fill=0, line_width=1,
-            legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
-            styles=[reference_line("slot budget")],
-            description=(
-                "Which node is slow in which step: each node's own mean seconds for a stage, per "
-                "round that node observed it, collapsed across nodes by the Node aggregation "
-                "switch — worst by default, so a line is the slowest node's typical cost for that "
-                "stage and the hidden ⇒ row names it. The fixed-five-minute panel below gives the "
-                "event p50/p95; this panel answers the different attribution question using "
-                "worst- or p95-over-nodes of each node's mean. This one keeps collate as the single Flow stage, which "
-                "is elapsed time and therefore mostly the deliberate wait for the slot boundary "
-                "and for externals; the block-processing panels split its wall and CPU cost. "
-                "Only winning full-block candidates enter this population. Populations differ by stage — "
-                "collate and publish come from that slot's collator alone. Deliberately not "
-                "stacked: these are separate nodes' readings and do not add."
-            ),
-        ),
+    row("Consensus & finality", id=106, collapsed=True, panels=[
         chain_timeseries(
-            "Consensus stage tails (5m) — ${chain:text}",
-            line("{{stage}} p50", stage_quantile(0.5)),
-            line("{{stage}} p95", stage_quantile(0.95)),
-            line("slot budget", f"vector({SLOT})"),
-            scope="every node that observed each stage", unit="s", id=55, w=24, h=9,
-            query_scope="job", axis_label="seconds / observed stage", fill=0, line_width=2,
-            legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
-            styles=[reference_line("slot budget"),
-                    series_style(".* p95", regex=True, width=3)],
+            "Slot outcomes (5m) — ${chain:text}",
+            line("terminal cadence / target", f"({round_terminal_rate()}) * {SLOT}"),
+            line("{{outcome}} share", round_outcome_share()),
+            scope="the average validator group in the selected job", unit="percentunit", id=43,
+            w=24, h=8, query_scope="job", min=0, max=1.1,
+            axis_label="share of target / terminal slots", fill=0, line_width=2,
+            styles=[series_style("terminal cadence / target", color="blue", width=3),
+                    series_style("accepted share", color="green"),
+                    series_style("empty share", color="orange"),
+                    series_style("skipped share", color="red")],
             description=(
-                "Median and p95 of each independently observed consensus-stage duration over a "
-                "fixed five-minute window, pooled across validators before quantile calculation. "
-                "Quantiles are never stacked: adding stage p95s constructs a round that no node "
-                "observed. Populations differ by stage — collate and publish occur only on the "
-                "local collator; later marks occur on participating validators, and a node lacking "
-                "either endpoint contributes no sample. Use the per-node mean panel above for "
-                "attribution and the collator-view timeline for actual positions against slot zero."
+                "Whether slots reach a certified terminal outcome, and how those outcomes split. "
+                "Terminal cadence is accepted + empty + skipped per validator group, divided by "
+                "the configured target rate; 100% means the group finalizes at slot cadence. "
+                "Accepted carried a full block, empty certified no block, and skipped certified "
+                "that no candidate was accepted. Rates use a fixed five-minute window, normalize "
+                "each validator by its active group count, then average validators so replica and "
+                "shard counts cannot inflate the result."
             ),
         ),
-        fleet_timeseries(
-            "Consensus stage exact recent maxima — ${chain:text}",
-            attributed("{{stage}} retained max", stage_recent_max(), key="stage"),
-            unit="s", id=57, w=24, h=9,
-            axis_label="retained max seconds", fill=0, line_width=2,
-            legend=table_legend("lastNotNull", "max", sort="Max", placement="right"),
+        summary_table(
+            "Finality position in slot (5m) — ${chain:text}",
+            "mark",
+            [
+                summary_column(
+                    "p95 of slot",
+                    f"({slot_mark_quantile('after', 0.95, '~finalize_cert|apply')}) / {SLOT}",
+                    unit="percentunit",
+                ),
+                summary_column(
+                    "recent latest of slot",
+                    f"({slot_mark_recent_max_summary('after', '~finalize_cert|apply')}) / {SLOT}",
+                    unit="percentunit",
+                ),
+            ],
+            id=41, w=24, h=5, key_name="Event",
+            key_mappings=(("finalize_cert", "Finality certificate"),
+                          ("apply", "Block applied")),
+            label_columns=(("max_owner", "latest owner"),), query_scope="job",
+            field_order=("Event", "p95 of slot", "recent latest of slot", "latest owner"),
             description=(
-                "Exact maximum observation for each consensus stage retained by every node for "
-                "roughly 10–20 minutes, then collapsed to the fleet worst. The hidden row names "
-                "the node that owned each stage's range-dominant maximum. This is the single-event "
-                "worst-case companion to the fixed-five-minute p50/p95 panel: one pathological "
-                "stage remains visible even when p95 does not move. Retention expires in "
-                "generation-boundary cliffs."
+                "How late finality and local apply land in the slot without redrawing the median "
+                "timeline above. Values are positions after slot start divided by Slot (s): 100% "
+                "is slot end and anything above it overran the configured slot. p95 pools winning "
+                "full-block events over a fixed five-minute window; early/on-time observations "
+                "are zero-padded on this one-sided distribution. Recent latest is an exact "
+                "maximum retained for roughly 10–20 minutes and names its collator. Empty and "
+                "skipped slots are represented in Slot outcomes instead."
             ),
         ),
-        fleet_timeseries(
-            "Slot handoff: dead time vs head start — ${chain:text}",
-            line("dead time (mean per handoff)", handoff_mean("slot_gap")),
-            line("dead time p50", handoff_quantile("slot_gap", 0.5)),
-            line("dead time p95", handoff_quantile("slot_gap", 0.95)),
-            line("dead time p99", handoff_quantile("slot_gap", 0.99)),
-            line("head start (mean per handoff)", below_zero(handoff_mean("slot_lead"))),
-            line("head start p50", below_zero(handoff_quantile("slot_lead", 0.5))),
-            line("head start p95", below_zero(handoff_quantile("slot_lead", 0.95))),
-            line("head start p99", below_zero(handoff_quantile("slot_lead", 0.99))),
-            attributed("worst dead time", handoff_recent_max("slot_gap")),
-            attributed("worst head start", handoff_recent_max("slot_lead"),
-                       shown=below_zero(summed(None, handoff_recent_max("slot_lead"), agg="max"))),
-            line("slot budget", f"vector({SLOT})"),
-            unit="s", id=42, h=9, min=None,
-            axis_label="seconds",
-            styles=[reference_line("slot budget"),
-                    series_style("dead time (mean per handoff)", width=3, color="purple"),
-                    series_style("dead time p50", color="light-blue"),
-                    series_style("head start (mean per handoff)", width=3, color="green"),
-                    series_style("head start p95", color="light-green")],
+        summary_table(
+            "Consensus stage stats (5m) — ${chain:text}",
+            "stage",
+            [
+                summary_column("p50", stage_quantile(0.5), unit="s"),
+                summary_column("p95", stage_quantile(0.95), unit="s"),
+                summary_column("slowest mean", slowest_stage_mean(), unit="s"),
+                summary_column("samples", slowest_stage_samples(), unit="short"),
+                summary_column("recent max", stage_recent_max_summary(), unit="s"),
+            ],
+            id=55, w=24, h=10, key_name="Stage",
+            key_mappings=(("collate", "Collation"), ("publish", "Publish candidate"),
+                          ("validate_wait", "Wait to validate"), ("validate", "Validation"),
+                          ("notarize_vote", "Notarize vote"),
+                          ("notarize_cert", "Notarize certificate"),
+                          ("finalize_vote", "Finalize vote"),
+                          ("finalize_cert", "Finalize certificate"),
+                          ("apply", "Apply block")),
+            label_columns=(("slow_owner", "slow node"), ("max_owner", "max owner")),
+            field_order=("Stage", "p50", "p95", "slowest mean", "slow node", "samples",
+                         "recent max", "max owner"),
+            sort_by="p95", sort_desc=True, query_scope="job",
             description=(
-                "The handoff around prior-slot local completion, drawn from both sides of that "
-                "moment. For a full block zero is local accept_block/apply finishing, so storage "
-                "and fsync remain inside the prior round; for empty or skipped slots zero is the "
-                "certificate. Above it is dead time: how long after that completion a collator "
-                "started collating the next — the part of the slot the chain spends producing "
-                "nothing, which block rate alone cannot separate from slow collation or slow "
-                "validation. Two things land there, both idle: slack left when a round finished "
-                "well inside its wall-clock-paced slot, and the real wait at a leader-window "
-                "handoff, where the incoming leader cannot start until the previous leader's "
-                "block arrives. Below zero is the head start: the collation of the next slot was "
-                "already running that long when the completion happened, so the chain was pipelining "
-                "rather than waiting. Healthy pipelining sits below zero; dead time sits above. "
-                "Every handoff contributes to both, one of them as an explicit zero, so the two "
-                "means are comparable and their difference is the mean signed handoff. The "
-                "exact retained worst on each side stays visible for roughly 10–20 minutes; "
-                "its hidden tooltip row names the range-dominant collator. The two extrema may "
-                "come from different handoffs and are not subtracted. On the "
-                "masterchain a large dead time is NORMAL on a healthy fast chain: MC collation "
-                "has no pre-roll (start_collate_before = 0), so when the round finishes early "
-                "the rest of the slot is unused budget, not a stall — an idle Linux net shows "
-                "~355 ms dead time at exactly the target block rate. Dead time shrinks toward "
-                "zero as the chain saturates while the head start grows — read them beside the "
-                "stage tails and slot timeline, not as larger-is-worse gauges. Compare "
-                "the mean with the dashed slot budget for the share of the slot "
-                "left unused. Only the node collating around that completion observes a handoff. "
-                "Means and quantiles pool all rotating collators; retained extremes preserve node "
-                "attribution. All intentionally ignore the instance selector."
+                "One row per independently observed consensus stage. p50/p95 are event "
+                "distributions pooled over a fixed five-minute window. Slowest mean names the "
+                "node with the highest five-minute mean and Samples shows how much evidence backs "
+                "that comparison. Recent max is an exact single observation retained for roughly "
+                "10–20 minutes with its owner. Stage populations differ — collation/publish are "
+                "collator-only and later stages come from participating validators — so rows must "
+                "not be added into a synthetic round. Certificate stages include signing, quorum "
+                "wait, local persistence and possible fsync, not pure network latency."
             ),
         ),
-        chain_timeseries(
-            "Round outcomes /s — ${chain:text}",
-            line("{{outcome}}", round_outcomes()),
-            scope="the average reporting validator", unit="ops", id=43, h=9,
-            query_scope="job",
-            axis_label="rounds/s",
-            styles=[series_style("accepted", color="green"),
-                    series_style("empty", color="orange"),
-                    series_style("skipped", color="red")],
+        summary_table(
+            "Slot handoff stats (5m) — ${chain:text}",
+            "side",
+            [
+                summary_column("p50", handoff_quantile_summary(0.5), unit="s"),
+                summary_column("p95", handoff_quantile_summary(0.95), unit="s"),
+                summary_column("recent max", handoff_recent_max_summary(), unit="s"),
+            ],
+            id=42, w=24, h=5, key_name="Handoff",
+            key_mappings=(("dead_time", "Dead time"), ("head_start", "Head start")),
+            label_columns=(("max_owner", "max owner"),), query_scope="job",
+            field_order=("Handoff", "p50", "p95", "recent max", "max owner"),
             description=(
-                "How slots ended, per second, averaged over the validators that reported them "
-                "because every validator counts the same round. accepted carried a block; empty "
-                "was accepted with no block, the other half of the handoff-stall signature; "
-                "skipped is a slot the network certified as skipped, so no candidate was ever "
-                "accepted for it. A rising empty or skipped share with healthy stage tails "
-                "means the time went to the handoff, not to producing or checking a block."
+                "The two mutually exclusive sides of the handoff around prior-slot local "
+                "completion. Dead time means the next collation started afterward; head start "
+                "means it was already running. Every handoff contributes to both histograms with "
+                "the opposite side recorded as zero, but p95s and maxima must not be subtracted. "
+                "Recent max is exact for roughly 10–20 minutes and names its collator. A large "
+                "masterchain dead time can be healthy unused slot budget on a fast chain; rising "
+                "head start indicates pipelining. Full-block completion includes apply/storage "
+                "and fsync; empty/skipped completion is the certificate."
             ),
         ),
     ]),
-    row("Block propagation — source races", id=105, collapsed=True, panels=[
+    row("Block propagation", id=105, collapsed=True, panels=[
         chain_timeseries(
             "First-arrival winner / applied blocks (recent) — ${chain:text}",
             line("{{source}}", by_source("ton_first_received_total")),
@@ -1410,7 +1220,7 @@ ROWS = [
             ),
         ),
     ]),
-    row("External messages — admission, execution, removal", id=103, collapsed=True, panels=[
+    *external_message_rows([
         plain_stat(
             "Accepted /s (global)", accepted("1m"),
             id=25, scope="all selected nodes", unit="ops", decimals=1, w=5,
