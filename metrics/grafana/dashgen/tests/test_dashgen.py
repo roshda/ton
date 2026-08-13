@@ -2,9 +2,14 @@ import copy
 import json
 import unittest
 
-from metrics.grafana.dashgen import ton_actors, ton_blockchain, ton_network, ton_overview
+from metrics.grafana.dashgen import (
+    ton_actors,
+    ton_blockchain,
+    ton_network,
+    ton_overview,
+)
+from metrics.grafana.dashgen.lib import FLEET_SPREAD_STYLES, fleet_spread
 from metrics.grafana.dashgen.lib.core import validate_dashboard
-
 
 BOARDS = (ton_actors, ton_blockchain, ton_network, ton_overview)
 
@@ -18,6 +23,19 @@ def panels(dashboard):
 
 
 class DashboardGenerationTest(unittest.TestCase):
+    def test_fleet_spread_is_the_complete_attributed_house_shape(self):
+        spread = fleet_spread("per_node_reading")
+        self.assertEqual(
+            [item.name for item in spread],
+            ["worst (max)", "p95", "median", "average", "best (min)"],
+        )
+        self.assertEqual(spread[0].inner, "per_node_reading")
+        self.assertEqual(spread[1].expr, "quantile(0.95, per_node_reading)")
+        self.assertEqual(spread[2].expr, "quantile(0.5, per_node_reading)")
+        self.assertEqual(spread[3].expr, "avg(per_node_reading)")
+        self.assertEqual(spread[4].expr, "min(per_node_reading)")
+        self.assertNotIn("super-light-blue", json.dumps(FLEET_SPREAD_STYLES))
+
     def test_build_is_pure_and_repeatable(self):
         for module in BOARDS:
             with self.subTest(board=module.__name__):
@@ -49,7 +67,7 @@ class DashboardGenerationTest(unittest.TestCase):
         expected = {
             ton_overview: {16, 20, 21, 23, 25, 30},
             ton_blockchain: {1, 5, 8, 20, 21, 22, 23, 24, 26, 29, 31, 33, 35, 36,
-                             37, 41, 42, 43},
+                             37, 41, 42, 43, 55, 56},
         }
         for module, panel_ids in expected.items():
             built = {panel["id"]: panel for panel in panels(module.build())}
@@ -59,6 +77,78 @@ class DashboardGenerationTest(unittest.TestCase):
                         "$instance",
                         " ".join(query["expr"] for query in built[panel_id]["targets"]),
                     )
+
+    def test_block_tail_panels_use_fixed_window_and_never_stack_quantiles(self):
+        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
+        for panel_id in (8, 42, 55, 56):
+            with self.subTest(panel=panel_id):
+                queries = [query["expr"] for query in built[panel_id]["targets"]
+                           if "histogram_quantile" in query["expr"]]
+                self.assertTrue(queries)
+                self.assertTrue(all("[5m]" in expr for expr in queries))
+                self.assertTrue(all("$__rate_interval" not in expr for expr in queries))
+                self.assertEqual(
+                    built[panel_id]["fieldConfig"]["defaults"]["custom"]["stacking"]["mode"],
+                    "none",
+                )
+
+    def test_slot_timeline_is_collator_local_and_has_real_zero(self):
+        panel = next(panel for panel in panels(ton_blockchain.build()) if panel["id"] == 41)
+        expressions = " ".join(query["expr"] for query in panel["targets"])
+        self.assertIn("ton_consensus_collator_slot_mark_seconds", expressions)
+        self.assertNotIn("ton_consensus_collate_finish_offset_seconds", expressions)
+        self.assertIn("vector(0)", expressions)
+        self.assertIn("local collator", panel["description"])
+        histogram_queries = [query["expr"] for query in panel["targets"]
+                             if "ton_consensus_collator_slot_mark_seconds" in query["expr"]]
+        self.assertTrue(histogram_queries)
+        self.assertTrue(all("[5m]" in expr for expr in histogram_queries))
+        self.assertIn("ton_consensus_collator_slot_mark_recent_max_seconds", expressions)
+        self.assertTrue(any(query["refId"].startswith("ATTR") for query in panel["targets"]))
+
+    def test_slot_timeline_and_handoff_use_one_job_wide_population(self):
+        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
+        for panel_id in (41, 42):
+            with self.subTest(panel=panel_id):
+                expressions = " ".join(query["expr"] for query in built[panel_id]["targets"])
+                self.assertIn('job=~"$job"', expressions)
+                self.assertNotIn("$instance", expressions)
+                retained = [query["expr"] for query in built[panel_id]["targets"]
+                            if "recent_max_seconds" in query["expr"]]
+                self.assertTrue(retained)
+                self.assertTrue(all("job, instance" in expr for expr in retained))
+
+    def test_processing_tails_cover_cpu_and_exact_attributed_maxima(self):
+        built = {panel["id"]: panel for panel in panels(ton_blockchain.build())}
+        for panel_id in (8, 56):
+            expressions = " ".join(query["expr"] for query in built[panel_id]["targets"])
+            self.assertIn('clock="cpu"', expressions)
+            self.assertIn('result="ok"', expressions)
+            self.assertNotIn('result="error"', expressions)
+        for panel_id in (51, 52, 57):
+            refs = {query["refId"] for query in built[panel_id]["targets"]}
+            self.assertTrue(any(ref.startswith("ATTR") for ref in refs))
+        for panel_id in (51, 52):
+            expressions = " ".join(query["expr"] for query in built[panel_id]["targets"])
+            self.assertIn('result="ok"', expressions)
+            self.assertIn('result="error"', expressions)
+        for panel_id in (53, 54):
+            panel = built[panel_id]
+            expressions = " ".join(query["expr"] for query in panel["targets"])
+            self.assertIn('result=~"ok|error"', expressions)
+            self.assertTrue(all("{{result}}" in query.get("legendFormat", "")
+                                for query in panel["targets"]))
+
+    def test_triage_rate_thresholds_use_fixed_windows(self):
+        built = {panel["id"]: panel for panel in panels(ton_overview.build())}
+        for panel_id in (39, 43, 44, 45):
+            with self.subTest(panel=panel_id):
+                expressions = [query["expr"] for query in built[panel_id]["targets"]
+                               if "ton_actor_worker_busy_ticks_total" in query["expr"]
+                               or "wire_dropped_total" in query["expr"]]
+                self.assertTrue(expressions)
+                self.assertTrue(all("[5m]" in expr for expr in expressions))
+                self.assertTrue(all("$__rate_interval" not in expr for expr in expressions))
 
     def test_failure_percentiles_keep_healthy_active_nodes(self):
         panel = next(panel for panel in panels(ton_overview.build()) if panel["id"] == 31)

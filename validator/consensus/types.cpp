@@ -303,7 +303,7 @@ bool Candidate::is_empty() const {
   return std::holds_alternative<BlockIdExt>(block);
 }
 
-stats::Event::Event() : ts_(td::Clocks::system()) {
+stats::Event::Event() : ts_(td::Clocks::system()), monotonic_ts_(td::Timestamp::now().at()) {
 }
 
 }  // namespace ton::validator::consensus

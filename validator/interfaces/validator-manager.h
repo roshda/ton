@@ -449,8 +449,6 @@ class ValidatorManager : public ValidatorManagerInterface {
 
   virtual void log_collate_query_stats(CollationStats stats) {
   }
-  virtual void log_collation_external_stats(ShardIdFull shard, CollationStats::ExternalMessages stats) {
-  }
   virtual void log_validate_query_stats(ValidationStats stats) {
   }
   virtual void add_consensus_metrics(metrics::ConsensusMetrics metrics) {

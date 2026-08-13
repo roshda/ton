@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <optional>
 
 #include "block-processing-metrics.h"
@@ -30,6 +31,29 @@ namespace ton::metrics {
 TON_METRIC_DEFINE_LABEL(ConsensusStage, "stage", CONSENSUS_STAGE_LIST)
 #undef CONSENSUS_STAGE_LIST
 
+// Absolute event positions in the local collator's view are exported as paired non-negative
+// histograms against slot zero. The order intentionally matches ConsensusRoundMarks, so the
+// collector can walk both without a second mapping table.
+#define CONSENSUS_MARK_LIST(F) \
+  F(collate_start)             \
+  F(collate_finish)            \
+  F(candidate_received)        \
+  F(validation_start)          \
+  F(validation_finish)         \
+  F(notarize_vote)             \
+  F(notarize_cert)             \
+  F(finalize_vote)             \
+  F(finalize_cert)             \
+  F(apply)
+TON_METRIC_DEFINE_LABEL(ConsensusMark, "mark", CONSENSUS_MARK_LIST)
+#undef CONSENSUS_MARK_LIST
+
+#define SLOT_SIDE_LIST(F) \
+  F(before)               \
+  F(after)
+TON_METRIC_DEFINE_LABEL(SlotSide, "side", SLOT_SIDE_LIST)
+#undef SLOT_SIDE_LIST
+
 // How a slot ended: a candidate carrying a block was accepted, an empty candidate was accepted,
 // or the network certified a skip.
 #define CONSENSUS_ROUND_OUTCOME_LIST(F) \
@@ -43,11 +67,17 @@ TON_METRIC_DEFINE_LABEL(ConsensusRoundOutcome, "outcome", CONSENSUS_ROUND_OUTCOM
 // notarize cert observed, finalize voted, finalize cert observed, manager accepted. A mark this
 // node never saw stays empty, and both stages touching it are simply not observed.
 using ConsensusRoundMarks = std::array<std::optional<double>, LabelDomainOf<ConsensusStage>::size + 1>;
+static_assert(ConsensusRoundMarks{}.size() == LabelDomainOf<ConsensusMark>::size);
 
-// The marks are wall-clock readings (td::Clocks::system), so an NTP step lands in whichever stage
-// spans it. An hour is far past the top duration bucket and far past any real stage, so clamping
-// there keeps a stepped clock out of the histogram sums without touching a single honest sample.
+// Metrics marks use one process-local steady clock. An hour is far past any real stage; cap finite
+// outliers there as a corruption guard while retaining enough range for a genuinely long stall.
 inline constexpr double kMaxConsensusSeconds = 3600.0;
+// Several consensus histograms intentionally observe zero (the opposite handoff/slot-mark side and
+// a reordered stage). A literal zero boundary prevents Prometheus from interpolating an all-zero
+// quantile inside the first positive bucket and drawing phantom latency.
+inline constexpr std::array<double, 19> kConsensusDurationBuckets = {0.0,  0.001, 0.0025, 0.005, 0.01,  0.025, 0.05,
+                                                                     0.1,  0.25,  0.5,    1.0,   2.5,   5.0,   10.0,
+                                                                     30.0, 60.0,  120.0,  300.0, 3600.0};
 
 // Per-round timings, folded at events consensus already fires. A validator group accumulates a
 // delta and hands it to the validator manager, which owns the process-lifetime total: groups are
@@ -65,23 +95,48 @@ class ConsensusMetrics {
   // A node can learn of a certificate before it votes itself, so a stage can legitimately run
   // backwards; that is zero waiting, not a negative one.
   void observe_stage(BlockChain chain, ConsensusStage stage, double seconds) {
-    stage_.at(chain, stage).observe(std::clamp(seconds, 0.0, kMaxConsensusSeconds));
+    if (std::isfinite(seconds)) {
+      seconds = std::clamp(seconds, 0.0, kMaxConsensusSeconds);
+      stage_.at(chain, stage).observe(seconds);
+      stage_recent_max_.at(chain, stage).observe(seconds);
+    }
   }
 
-  // The two sides of one handoff: dead time after the accept, head start before it. Every handoff
-  // observes both, and exactly one of them is zero.
+  // The two sides of one handoff: dead time after the prior slot completed, head start before it.
+  // Completion is local manager apply for a full block and the certificate for empty/skip rounds.
+  // Every handoff observes both, and exactly one of them is zero.
   void observe_slot_gap(BlockChain chain, double seconds) {
-    slot_gap_.at(chain).observe(std::clamp(seconds, 0.0, kMaxConsensusSeconds));
+    if (std::isfinite(seconds)) {
+      seconds = std::clamp(seconds, 0.0, kMaxConsensusSeconds);
+      slot_gap_.at(chain).observe(seconds);
+      slot_gap_recent_max_.at(chain).observe(seconds);
+    }
   }
 
   void observe_slot_lead(BlockChain chain, double seconds) {
-    slot_lead_.at(chain).observe(std::clamp(seconds, 0.0, kMaxConsensusSeconds));
+    if (std::isfinite(seconds)) {
+      seconds = std::clamp(seconds, 0.0, kMaxConsensusSeconds);
+      slot_lead_.at(chain).observe(seconds);
+      slot_lead_recent_max_.at(chain).observe(seconds);
+    }
   }
 
-  // Where the finished collation actually lands against its own slot start. A collation launched
-  // a slot early can finish before that start; that is zero work past it, not a negative offset.
-  void observe_collate_finish_offset(BlockChain chain, double seconds) {
-    collate_finish_offset_.at(chain).observe(std::clamp(seconds, 0.0, kMaxConsensusSeconds));
+  // Place one mark against slot zero without putting negative values into a Prometheus histogram.
+  // Both sides receive an observation and exactly one side is zero. A signed mean is therefore
+  // mean(side="after") - mean(side="before"). The same subtraction is valid for p50 because the
+  // populations are identical and only one side can have a positive median; it is not valid for
+  // higher quantiles. Each side also keeps its own zero-padded tail and exact recent maximum.
+  void observe_slot_mark(BlockChain chain, ConsensusMark mark, double offset_seconds) {
+    if (!std::isfinite(offset_seconds)) {
+      return;
+    }
+    offset_seconds = std::clamp(offset_seconds, -kMaxConsensusSeconds, kMaxConsensusSeconds);
+    const double before = std::max(-offset_seconds, 0.0);
+    const double after = std::max(offset_seconds, 0.0);
+    slot_mark_.at(chain, mark, SlotSide::before).observe(before);
+    slot_mark_.at(chain, mark, SlotSide::after).observe(after);
+    slot_mark_recent_max_.at(chain, mark, SlotSide::before).observe(before);
+    slot_mark_recent_max_.at(chain, mark, SlotSide::after).observe(after);
   }
 
   void add_round(BlockChain chain, ConsensusRoundOutcome outcome) {
@@ -92,7 +147,11 @@ class ConsensusMetrics {
     stage_ += other.stage_;
     slot_gap_ += other.slot_gap_;
     slot_lead_ += other.slot_lead_;
-    collate_finish_offset_ += other.collate_finish_offset_;
+    slot_gap_recent_max_ += other.slot_gap_recent_max_;
+    slot_lead_recent_max_ += other.slot_lead_recent_max_;
+    slot_mark_ += other.slot_mark_;
+    slot_mark_recent_max_ += other.slot_mark_recent_max_;
+    stage_recent_max_ += other.stage_recent_max_;
     rounds_ += other.rounds_;
     return *this;
   }
@@ -102,15 +161,23 @@ class ConsensusMetrics {
     consensus.collect(stage_, "stage_seconds");
     consensus.collect(slot_gap_, "slot_gap_seconds");
     consensus.collect(slot_lead_, "slot_lead_seconds");
-    consensus.collect(collate_finish_offset_, "collate_finish_offset_seconds");
+    consensus.collect(slot_gap_recent_max_, "slot_gap_recent_max_seconds");
+    consensus.collect(slot_lead_recent_max_, "slot_lead_recent_max_seconds");
+    consensus.collect(slot_mark_, "collator_slot_mark_seconds");
+    consensus.collect(slot_mark_recent_max_, "collator_slot_mark_recent_max_seconds");
+    consensus.collect(stage_recent_max_, "stage_recent_max_seconds");
     consensus.collect(rounds_, "rounds");
   }
 
  private:
-  Labeled<Histogram<kDurationBuckets>, BlockChain, ConsensusStage> stage_;
-  Labeled<Histogram<kDurationBuckets>, BlockChain> slot_gap_;
-  Labeled<Histogram<kDurationBuckets>, BlockChain> slot_lead_;
-  Labeled<Histogram<kDurationBuckets>, BlockChain> collate_finish_offset_;
+  Labeled<Histogram<kConsensusDurationBuckets>, BlockChain, ConsensusStage> stage_;
+  Labeled<Histogram<kConsensusDurationBuckets>, BlockChain> slot_gap_;
+  Labeled<Histogram<kConsensusDurationBuckets>, BlockChain> slot_lead_;
+  Labeled<RecentMax<>, BlockChain> slot_gap_recent_max_;
+  Labeled<RecentMax<>, BlockChain> slot_lead_recent_max_;
+  Labeled<Histogram<kConsensusDurationBuckets>, BlockChain, ConsensusMark, SlotSide> slot_mark_;
+  Labeled<RecentMax<>, BlockChain, ConsensusMark, SlotSide> slot_mark_recent_max_;
+  Labeled<RecentMax<>, BlockChain, ConsensusStage> stage_recent_max_;
   Labeled<Counter, BlockChain, ConsensusRoundOutcome> rounds_;
 };
 

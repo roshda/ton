@@ -44,14 +44,15 @@ from .lib import (
 
 ACTORS, BLOCKCHAIN, NETWORK = "ton-actors", "ton-blockchain", "ton-network"
 RATE = "$__rate_interval"
+TRIAGE_RATE = "5m"
 
 
-def both_transports(metric, order, **labels):
+def both_transports(metric, order, *, over=RATE, **labels):
     """One per-node series covering adnl and quic, each side tagged with the transport it came
     from. `order` is per panel: the two families were written in whichever order came to hand."""
     def tagged(transport):
         counter = f"ton_{transport}_{metric}_total{sel(**NODE, **labels)}"
-        return f'label_replace(rate({counter}[{RATE}]), "transport", "{transport}", "", "")'
+        return f'label_replace(rate({counter}[{over}]), "transport", "{transport}", "", "")'
 
     return summed("job, instance", " or ".join(tagged(t) for t in order))
 
@@ -196,8 +197,13 @@ SHARD_LAG = (f"max by (job, instance) (clamp_min(ton_masterchain_seqno{SEL}"
              f" - ton_shardclient_seqno{SEL}, 0))")
 WEDGE = f"max by (job, instance) (ton_actor_scheduler_current_execute_seconds{SEL})"
 MEMPOOL_AGE = f"max by (job, instance) (ton_mempool_oldest_ext_message_age_seconds{SEL})"
-RX_RATE = both_transports("wire_dropped", ("quic", "adnl"), direction="in", reason="limited")
-CPU_OCC, IO_OCC = worker_occupancy("cpu"), worker_occupancy("io")
+# Thresholds must not change when an operator zooms the dashboard: these expressions feed the
+# triage registry, its debounce history, and the scorecard. Exploratory panels below still use the
+# scrape-safe Grafana rate interval.
+RX_RATE = both_transports("wire_dropped", ("quic", "adnl"), over=TRIAGE_RATE,
+                          direction="in", reason="limited")
+CPU_OCC = worker_occupancy("cpu", over=TRIAGE_RATE)
+IO_OCC = worker_occupancy("io", over=TRIAGE_RATE)
 
 # Red when over 120 s, OR up with no age sample yet — still syncing is red, not no-data.
 # Red when the head is old, or when a node that was reporting it stopped: the second arm is what

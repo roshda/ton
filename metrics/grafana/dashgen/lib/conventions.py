@@ -120,9 +120,10 @@ def top_peak(key, metric, *, n=8, per_tick=False):
     return top_keys(key, summed(key, body, agg="max"), n=n)
 
 
-def worker_occupancy(kind):
+def worker_occupancy(kind, *, over=RATE_WINDOW):
     """Busy tick-seconds of one worker kind over the threads of that kind."""
-    busy = rate("ton_actor_worker_busy_ticks_total", "job, instance", per_tick=True, worker=kind)
+    busy = rate("ton_actor_worker_busy_ticks_total", "job, instance", over=over,
+                per_tick=True, worker=kind)
     threads = gauge("ton_actor_worker_threads", "job, instance", worker=kind)
     return f"{busy} / on (job, instance) clamp_min({threads}, 1)"
 
@@ -171,6 +172,24 @@ def attributed(name, inner, *, key=None, pick="max", top="", shown=None):
     that no per-node maximum can stand in for.
     """
     return Attributed(name, inner, key, pick, top, shown)
+
+
+def fleet_spread(inner, *, average="average", include_best=True):
+    """A per-node reading as worst, p95, median, average, and optionally best.
+
+    This is the default diagnostic shape for a metric where one bad node matters: the visible
+    worst line receives stable hover attribution from :func:`attributed`, while p95/median show
+    whether the problem is broad. ``inner`` must retain ``job`` and ``instance`` labels.
+    """
+    lines = [
+        attributed("worst (max)", inner),
+        line("p95", f"quantile(0.95, {inner})"),
+        line("median", f"quantile(0.5, {inner})"),
+        line(average, f"avg({inner})"),
+    ]
+    if include_best:
+        lines.append(line("best (min)", f"min({inner})"))
+    return lines
 
 
 def _lines(lines):
@@ -311,6 +330,15 @@ def series_style(name, *, regex=False, **props):
                        for pid, value in (STYLE_PROPS[key](got) for key, got in props.items()
                                           if got is not None)],
     }
+
+
+FLEET_SPREAD_STYLES = [
+    series_style("worst (max)", width=3, color="purple"),
+    series_style("p95", color="blue"),
+    series_style("median", color="light-blue"),
+    series_style("average", width=1, fill=0, color="#8AB8E6"),
+    series_style("best (min)", width=1, fill=0, dash=(6, 4), color="green"),
+]
 
 
 def reference_line(name):
@@ -952,10 +980,10 @@ def raw_panel(spec, *, x=None, y=None):
 
 __all__ = [
     "AGG_MARK", "ATTR", "ATTR_COLOR", "LIST_LEGEND", "NODE", "NODE_LABELS", "SEL", "SELF", "SLOT",
-    "STRIP_NAMESPACES", "TABLE_LEGEND", "TICKS_TO_SECONDS",
+    "FLEET_SPREAD_STYLES", "STRIP_NAMESPACES", "TABLE_LEGEND", "TICKS_TO_SECONDS",
     "TICKS_TO_SECONDS_OVER_RANGE", "WARN",
     "agg_line", "agg_timeseries", "agg_variable", "attributed", "breach_timeline",
-    "condition", "node_severity", "node_severity_timeline", "triage_table",
+    "condition", "fleet_spread", "node_severity", "node_severity_timeline", "triage_table",
     "chain_timeseries", "column", "drill_link", "failure_bands", "fleet_timeseries", "gauge",
     "histogram_quantile",
     "line", "of_target_bands", "patch", "per_node_timeseries", "plain_stat", "rate", "ratio",

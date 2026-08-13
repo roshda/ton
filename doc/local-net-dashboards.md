@@ -175,6 +175,15 @@ Network**. A restarted Grafana severs open tabs: reload them once.
 - TON Blockchain → "Collation time per block vs slot": the solid "any collator (chain)"
   line ignores the instance filter — if it stops while Block flow shows blocks, something is
   actually wrong; per-validator dots show rotation and respect the filter.
+- "Collation event tails (5m)" compares elapsed, real and CPU median/p95 without stacking.
+  The exact recent-max panels keep a single pathological event visible for roughly 10–20 minutes
+  and name its node; phase outliers say where it went.
+- "Collator-view timeline" uses the target slot start as real zero. Negative marks are pre-roll;
+  positive marks are late. It is only the rotating collator's local path for winning full-block
+  candidates. The p95 before/after lines are separate zero-padded sides and must not be added.
+- CPU load panels are CPU seconds per wall second (1 = one continuously busy core). On macOS,
+  elapsed time rising without CPU commonly points to filesystem sync rather than computation;
+  correlate with the `fd_sync`/RocksDB perf lines.
 - Budget/vs-slot panels exclude `wait_externals` (deliberate idle waiting for messages); on
   a healthy fast net expect a low budget %, not ~100%.
 - Mempool evictions are batch events (TTL sweep every 250s) — the panel averages over 5m

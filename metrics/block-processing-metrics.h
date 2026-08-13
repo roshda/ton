@@ -7,6 +7,9 @@
 #pragma once
 
 #include <array>
+#include <cmath>
+#include <limits>
+#include <optional>
 #include <string_view>
 
 #include "td/utils/Timer.h"
@@ -22,6 +25,130 @@ enum class BlockResult : size_t { ok, error };
 inline constexpr LabelEnum<BlockChain, 2> ton_metric_label(BlockChain) {
   return {"chain", {{"master", "shard"}}};
 }
+
+inline constexpr LabelEnum<BlockResult, 2> ton_metric_label(BlockResult) {
+  return {"result", {{"ok", "error"}}};
+}
+
+#define TON_BLOCK_PROCESSING_OPERATION_LIST(F) \
+  F(collate)                                   \
+  F(validate)
+TON_METRIC_DEFINE_LABEL(BlockProcessingOperation, "operation", TON_BLOCK_PROCESSING_OPERATION_LIST)
+#undef TON_BLOCK_PROCESSING_OPERATION_LIST
+
+#define TON_BLOCK_PROCESSING_CLOCK_LIST(F) \
+  F(elapsed)                               \
+  F(real)                                  \
+  F(cpu)
+TON_METRIC_DEFINE_LABEL(BlockProcessingClock, "clock", TON_BLOCK_PROCESSING_CLOCK_LIST)
+#undef TON_BLOCK_PROCESSING_CLOCK_LIST
+
+// Block totals need enough resolution for healthy sub-second work and enough range for the
+// one-minute collation/validation deadlines. Keeping this histogram at total-operation granularity
+// bounds it to 2 operations * 2 chains * 2 results * 3 clocks = 24 histogram cells (456 classic
+// bucket/sum/count series) per exporter; the many detailed phase counters deliberately stay
+// cumulative-only.
+inline constexpr std::array<double, 16> kBlockProcessingDurationBuckets = {
+    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0};
+
+// Mergeable two-bucket retained maximum. A sample remains visible for between one and two
+// intervals depending on where it lands, then expires without a timer or scrape-side mutation.
+// Block-processing metrics are owned by one actor, but merge support keeps snapshot/delta tests and
+// future aggregation honest as long as all inputs use the process-wide monotonic clock.
+template <int IntervalSeconds = 10 * 60>
+class RecentMax {
+ public:
+  static_assert(IntervalSeconds > 0, "RecentMax interval must be positive");
+
+  void observe(double value) {
+    observe_at(td::Clocks::monotonic(), value);
+  }
+
+  void observe_at(double now, double value) {
+    if (!std::isfinite(now) || now < 0.0 || !std::isfinite(value) || value < 0.0) {
+      return;
+    }
+    auto generation = generation_at(now);
+    if (!generation) {
+      return;
+    }
+    auto &bucket = buckets_[*generation & 1];
+    if (bucket.generation != kNoGeneration && *generation < bucket.generation) {
+      return;
+    }
+    if (bucket.generation != *generation) {
+      bucket = Bucket{*generation, 0.0};
+    }
+    bucket.value = std::max(bucket.value, value);
+  }
+
+  double value() const {
+    return value_at(td::Clocks::monotonic());
+  }
+
+  double value_at(double now) const {
+    return recent_value_at(now).value_or(0.0);
+  }
+
+  std::optional<double> recent_value_at(double now) const {
+    if (!std::isfinite(now) || now < 0.0) {
+      return std::nullopt;
+    }
+    auto current = generation_at(now);
+    if (!current) {
+      return std::nullopt;
+    }
+    std::optional<double> result;
+    for (const auto &bucket : buckets_) {
+      if (bucket.generation == *current || (*current > 0 && bucket.generation == *current - 1)) {
+        result = std::max(result.value_or(0.0), bucket.value);
+      }
+    }
+    return result;
+  }
+
+  RecentMax &operator+=(const RecentMax &other) {
+    for (const auto &source : other.buckets_) {
+      if (source.generation == kNoGeneration) {
+        continue;
+      }
+      auto &destination = buckets_[source.generation & 1];
+      if (destination.generation == source.generation) {
+        destination.value = std::max(destination.value, source.value);
+      } else if (destination.generation == kNoGeneration || source.generation > destination.generation) {
+        destination = source;
+      }
+    }
+    return *this;
+  }
+
+  void collect(Context ctx) const {
+    ctx.open_family("gauge");
+    if (auto recent = recent_value_at(td::Clocks::monotonic())) {
+      ctx.push(*recent);
+    }
+  }
+
+ private:
+  static constexpr td::uint64 kNoGeneration = std::numeric_limits<td::uint64>::max();
+
+  static std::optional<td::uint64> generation_at(double now) {
+    const double generation = now / static_cast<double>(IntervalSeconds);
+    // Converting a floating-point value outside the destination integer's range is undefined.
+    // `double(UINT64_MAX)` rounds to 2^64, so every representable value below this limit is safe.
+    if (generation >= static_cast<double>(kNoGeneration)) {
+      return std::nullopt;
+    }
+    return static_cast<td::uint64>(generation);
+  }
+
+  struct Bucket {
+    td::uint64 generation = kNoGeneration;
+    double value = 0.0;
+  };
+
+  std::array<Bucket, 2> buckets_;
+};
 
 enum class CollationExternalOutcome : size_t { filtered, skipped_backpressure, included, rejected, count };
 
@@ -87,6 +214,7 @@ class BlockProcessingMetrics {
     auto &cell = collation_[index(chain, result)];
     cell.total.add(elapsed, active);
     cell.wait_externals.add(wait_externals);
+    observe_duration(BlockProcessingOperation::collate, chain, result, elapsed, active);
   }
 
   void add_collation_phase(BlockChain chain, BlockResult result, CollationPhase phase,
@@ -100,6 +228,7 @@ class BlockProcessingMetrics {
     cell.total.add(elapsed, active);
     cell.active.add(active_elapsed);
     cell.waiting.add(elapsed - active_elapsed);
+    observe_duration(BlockProcessingOperation::validate, chain, result, elapsed, active);
   }
 
   void add_validation_phase(BlockChain chain, BlockResult result, ValidationPhase phase,
@@ -129,6 +258,30 @@ class BlockProcessingMetrics {
     collation_ext_messages_offered_[index].inc(work.ext_messages_offered);
   }
 
+  BlockProcessingMetrics &operator+=(const BlockProcessingMetrics &other) {
+    duration_ += other.duration_;
+    duration_recent_max_ += other.duration_recent_max_;
+    for (size_t i = 0; i < collation_.size(); ++i) {
+      collation_[i] += other.collation_[i];
+      validation_[i] += other.validation_[i];
+      for (size_t outcome = 0; outcome < collation_external_[i].size(); ++outcome) {
+        collation_external_[i][outcome] += other.collation_external_[i][outcome];
+      }
+    }
+    for (size_t chain = 0; chain < collation_transactions_.size(); ++chain) {
+      collation_transactions_[chain] += other.collation_transactions_[chain];
+      collation_gas_[chain] += other.collation_gas_[chain];
+      collation_block_bytes_[chain] += other.collation_block_bytes_[chain];
+      collation_collated_data_bytes_[chain] += other.collation_collated_data_bytes_[chain];
+      collation_ext_messages_offered_[chain] += other.collation_ext_messages_offered_[chain];
+      want_split_[chain] += other.want_split_[chain];
+      for (size_t reason = 0; reason < overload_[chain].size(); ++reason) {
+        overload_[chain][reason] += other.overload_[chain][reason];
+      }
+    }
+    return *this;
+  }
+
   void collect(Context ctx) const {
     auto block_processing = ctx.with_name("block_processing");
     auto timing = block_processing.with_name("seconds");
@@ -139,6 +292,9 @@ class BlockProcessingMetrics {
         collect_validation(timing, chain, result, validation_[index(chain, result)]);
       }
     }
+    block_processing.collect(duration_, "duration_seconds");
+    block_processing.collect(duration_recent_max_, "duration_recent_max_seconds");
+    collect_phase_recent_max(block_processing, td::Clocks::monotonic());
 
     auto collation = ctx.with_name("collation");
     auto external = collation.with_name("ext_messages");
@@ -189,6 +345,9 @@ class BlockProcessingMetrics {
   class CumulativeDouble {
    public:
     void add(double delta) {
+      if (!std::isfinite(delta)) {
+        return;
+      }
       value_ += delta > 0.0 ? delta : 0.0;
       touched_ = true;
     }
@@ -199,6 +358,12 @@ class BlockProcessingMetrics {
 
     bool touched() const {
       return touched_;
+    }
+
+    CumulativeDouble &operator+=(const CumulativeDouble &other) {
+      value_ += other.value_;
+      touched_ = touched_ || other.touched_;
+      return *this;
     }
 
    private:
@@ -214,7 +379,38 @@ class BlockProcessingMetrics {
       real.add(time.real);
       cpu.add(time.cpu);
     }
+
+    RealCpu &operator+=(const RealCpu &other) {
+      real += other.real;
+      cpu += other.cpu;
+      return *this;
+    }
   };
+
+  struct PhaseTime {
+    RealCpu cumulative;
+    RecentMax<> real_recent_max;
+    RecentMax<> cpu_recent_max;
+
+    void add(const td::RealCpuTimer::Time &time) {
+      cumulative.add(time);
+      observe_recent(real_recent_max, time.real);
+      observe_recent(cpu_recent_max, time.cpu);
+    }
+
+    PhaseTime &operator+=(const PhaseTime &other) {
+      cumulative += other.cumulative;
+      real_recent_max += other.real_recent_max;
+      cpu_recent_max += other.cpu_recent_max;
+      return *this;
+    }
+  };
+
+  static void observe_recent(RecentMax<> &recent, double seconds) {
+    if (std::isfinite(seconds)) {
+      recent.observe(std::max(seconds, 0.0));
+    }
+  }
 
   struct TotalTime : RealCpu {
     CumulativeDouble elapsed;
@@ -223,20 +419,94 @@ class BlockProcessingMetrics {
       elapsed.add(elapsed_value);
       RealCpu::add(active);
     }
+
+    TotalTime &operator+=(const TotalTime &other) {
+      elapsed += other.elapsed;
+      RealCpu::operator+=(other);
+      return *this;
+    }
   };
 
   struct CollationCell {
     TotalTime total;
     CumulativeDouble wait_externals;
-    std::array<RealCpu, static_cast<size_t>(CollationPhase::count)> phases;
+    std::array<PhaseTime, static_cast<size_t>(CollationPhase::count)> phases;
+
+    CollationCell &operator+=(const CollationCell &other) {
+      total += other.total;
+      wait_externals += other.wait_externals;
+      for (size_t i = 0; i < phases.size(); ++i) {
+        phases[i] += other.phases[i];
+      }
+      return *this;
+    }
   };
 
   struct ValidationCell {
     TotalTime total;
     CumulativeDouble active;
     CumulativeDouble waiting;
-    std::array<RealCpu, static_cast<size_t>(ValidationPhase::count)> phases;
+    std::array<PhaseTime, static_cast<size_t>(ValidationPhase::count)> phases;
+
+    ValidationCell &operator+=(const ValidationCell &other) {
+      total += other.total;
+      active += other.active;
+      waiting += other.waiting;
+      for (size_t i = 0; i < phases.size(); ++i) {
+        phases[i] += other.phases[i];
+      }
+      return *this;
+    }
   };
+
+  void observe_duration(BlockProcessingOperation operation, BlockChain chain, BlockResult result, double elapsed,
+                        const td::RealCpuTimer::Time &active) {
+    auto observe = [&](BlockProcessingClock clock, double seconds) {
+      if (!std::isfinite(seconds)) {
+        return;
+      }
+      seconds = std::max(seconds, 0.0);
+      duration_.at(operation, chain, result, clock).observe(seconds);
+      duration_recent_max_.at(operation, chain, result, clock).observe(seconds);
+    };
+    observe(BlockProcessingClock::elapsed, elapsed);
+    observe(BlockProcessingClock::real, active.real);
+    observe(BlockProcessingClock::cpu, active.cpu);
+  }
+
+  static void push_phase_recent_max(Context ctx, std::string_view operation, BlockChain chain, BlockResult result,
+                                    std::string_view phase, const PhaseTime &value, double now) {
+    // Keep every link alive until push(): Context label links point at their parent's stack node.
+    auto operation_ctx = ctx.with_label("operation", operation);
+    auto chain_ctx = operation_ctx.with_label("chain", chain_name(chain));
+    auto result_ctx = chain_ctx.with_label("result", result_name(result));
+    auto phase_ctx = result_ctx.with_label("phase", phase);
+    if (auto recent = value.real_recent_max.recent_value_at(now)) {
+      phase_ctx.with_label("clock", "real").push(*recent);
+    }
+    if (auto recent = value.cpu_recent_max.recent_value_at(now)) {
+      phase_ctx.with_label("clock", "cpu").push(*recent);
+    }
+  }
+
+  void collect_phase_recent_max(Context ctx, double now) const {
+    auto family = ctx.with_name("phase_recent_max_seconds");
+    family.open_family("gauge");
+    for (auto chain : {BlockChain::master, BlockChain::shard}) {
+      for (auto result : {BlockResult::ok, BlockResult::error}) {
+        const auto &collation = collation_[index(chain, result)];
+        for (size_t phase = 0; phase < collation.phases.size(); ++phase) {
+          push_phase_recent_max(family, "collate", chain, result, collation_phase_names_[phase],
+                                collation.phases[phase], now);
+        }
+        const auto &validation = validation_[index(chain, result)];
+        for (size_t phase = 0; phase < validation.phases.size(); ++phase) {
+          push_phase_recent_max(family, "validate", chain, result, validation_phase_names_[phase],
+                                validation.phases[phase], now);
+        }
+      }
+    }
+  }
 
   static constexpr auto collation_phase_names_ =
       std::to_array<std::string_view>({TON_COLLATION_PHASE_LIST(TON_METRIC_LABEL_NAME_)});
@@ -293,7 +563,7 @@ class BlockProcessingMetrics {
     push(ctx, "collate", chain, result, "total", cell.total);
     push(ctx, "collate", chain, result, "wait_externals", "elapsed", cell.wait_externals);
     for (size_t phase = 0; phase < cell.phases.size(); ++phase) {
-      push(ctx, "collate", chain, result, collation_phase_names_[phase], cell.phases[phase]);
+      push(ctx, "collate", chain, result, collation_phase_names_[phase], cell.phases[phase].cumulative);
     }
   }
 
@@ -303,12 +573,16 @@ class BlockProcessingMetrics {
     push(ctx, "validate", chain, result, "active", "elapsed", cell.active);
     push(ctx, "validate", chain, result, "waiting", "elapsed", cell.waiting);
     for (size_t phase = 0; phase < cell.phases.size(); ++phase) {
-      push(ctx, "validate", chain, result, validation_phase_names_[phase], cell.phases[phase]);
+      push(ctx, "validate", chain, result, validation_phase_names_[phase], cell.phases[phase].cumulative);
     }
   }
 
   std::array<CollationCell, 4> collation_;
   std::array<ValidationCell, 4> validation_;
+  Labeled<Histogram<kBlockProcessingDurationBuckets>, BlockProcessingOperation, BlockChain, BlockResult,
+          BlockProcessingClock>
+      duration_;
+  Labeled<RecentMax<>, BlockProcessingOperation, BlockChain, BlockResult, BlockProcessingClock> duration_recent_max_;
   std::array<std::array<Counter, static_cast<size_t>(CollationExternalOutcome::count)>, 4> collation_external_;
   std::array<Counter, 2> collation_transactions_;
   std::array<Counter, 2> collation_gas_;

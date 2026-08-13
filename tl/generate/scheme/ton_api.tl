@@ -1148,7 +1148,7 @@ consensus.stats.block id:tonNode.blockIdExt = consensus.stats.CandidateBlock;
 consensus.stats.empty = consensus.stats.CandidateBlock;
 
 consensus.stats.id workchain:int shard:long cc_seqno:int idx:int total_validators:int weight:long total_weight:long slots_per_leader_window:int = consensus.stats.Event;
-consensus.stats.collateStarted target_slot:int slot_start:double = consensus.stats.Event;
+consensus.stats.collateStarted target_slot:int = consensus.stats.Event;
 consensus.stats.collateFinished target_slot:int id:consensus.candidateId = consensus.stats.Event;
 consensus.stats.collatedEmpty id:consensus.candidateId = consensus.stats.Event;
 consensus.stats.candidateReceived id:consensus.candidateId parent:consensus.CandidateParent block:consensus.stats.CandidateBlock is_collator:Bool = consensus.stats.Event;

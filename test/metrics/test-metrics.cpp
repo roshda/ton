@@ -5,6 +5,7 @@
  */
 
 #include <chrono>
+#include <limits>
 
 #include "adnl/adnl-peer-table.hpp"
 #include "adnl/adnl-sender-ex.h"
@@ -224,6 +225,27 @@ size_t count_of(const std::string &out, const std::string &needle) {
   return n;
 }
 
+std::string without_family(const std::string &out, std::string_view family) {
+  std::string type_prefix = "# TYPE ";
+  type_prefix.append(family);
+  type_prefix += ' ';
+  std::string result;
+  for (size_t begin = 0; begin < out.size();) {
+    auto end = out.find('\n', begin);
+    auto size = (end == std::string::npos ? out.size() : end) - begin;
+    std::string_view line{out.data() + begin, size};
+    if (!line.starts_with(type_prefix) && !line.starts_with(family)) {
+      result.append(line);
+      result += '\n';
+    }
+    if (end == std::string::npos) {
+      break;
+    }
+    begin = end + 1;
+  }
+  return result;
+}
+
 TEST(Metrics, HistogramEmptyRendersEveryBucket) {
   auto out = render(Histogram<kDurationBuckets>{}, "x");
   EXPECT_EQ(
@@ -300,6 +322,46 @@ TEST(Metrics, HistogramMerges) {
   ASSERT_TRUE(has_line(out, "x_bucket{le=\"0.005\"} 2.000000"));
   ASSERT_TRUE(has_line(out, "x_bucket{le=\"5\"} 3.000000"));
   ASSERT_TRUE(has_line(out, "x_bucket{le=\"+Inf\"} 3.000000"));
+}
+
+TEST(Metrics, RecentMaxRetainsTwoBucketsAndMergesByGeneration) {
+  RecentMax<10> left, right;
+  left.observe_at(11.0, 2.0);   // generation 1
+  left.observe_at(19.0, 3.0);   // same generation
+  right.observe_at(21.0, 5.0);  // generation 2
+  left += right;
+
+  ASSERT_EQ(5.0, left.value_at(21.0));
+  ASSERT_EQ(5.0, left.value_at(30.0));  // generations 2 and 3 are still visible
+  ASSERT_EQ(0.0, left.value_at(40.0));  // both retained generations expired
+
+  left.observe_at(9.0, 99.0);  // clock regression cannot displace newer same-parity data
+  ASSERT_EQ(5.0, left.value_at(21.0));
+}
+
+TEST(Metrics, RecentMaxRejectsUnsafeClockAndInvalidSamples) {
+  RecentMax<10> value;
+  value.observe_at(std::numeric_limits<double>::max(), 100.0);
+  value.observe_at(1.0, std::numeric_limits<double>::infinity());
+  value.observe_at(1.0, std::numeric_limits<double>::quiet_NaN());
+  value.observe_at(1.0, -1.0);
+  ASSERT_EQ(0.0, value.value_at(1.0));
+  ASSERT_EQ(0.0, value.value_at(std::numeric_limits<double>::max()));
+
+  value.observe_at(11.0, 7.0);
+  ASSERT_EQ(7.0, value.value_at(11.0));
+}
+
+TEST(Metrics, RecentMaxOmitsAbsentAndExpiredSamples) {
+  RecentMax<10> value;
+  EXPECT_EQ("# TYPE recent gauge\n", render(value, "recent"));
+
+  value.observe_at(11.0, 7.0);
+  // collect() uses the real monotonic clock, so exercise the optional state directly at a
+  // deterministic time: absence is distinct from a legitimate retained zero.
+  ASSERT_TRUE(value.recent_value_at(11.0).has_value());
+  ASSERT_EQ(7.0, *value.recent_value_at(11.0));
+  ASSERT_TRUE(!value.recent_value_at(40.0).has_value());
 }
 
 // ===== TlTrafficBucket =====
@@ -950,7 +1012,9 @@ TEST(Metrics, BlockProcessingMetricsRenderAndClamp) {
       "collation_overload_total{chain=\"shard\",reason=\"long_collation\"} 1.000000\n"
       "collation_overload_total{chain=\"shard\",reason=\"dispatch_queue\"} 1.000000\n"
       "collation_overload_total{chain=\"shard\",reason=\"unknown\"} 1.000000\n",
-      render(metrics, ""));
+      without_family(without_family(without_family(render(metrics, ""), "block_processing_duration_seconds"),
+                                    "block_processing_duration_recent_max_seconds"),
+                     "block_processing_phase_recent_max_seconds"));
 }
 
 TEST(Metrics, BlockProcessingMetricsRenderEveryPhase) {
@@ -1023,6 +1087,109 @@ TEST(Metrics, BlockProcessingMetricsRenderEveryPhase) {
   }
 }
 
+TEST(Metrics, BlockProcessingDurationHistogramMergesAndBoundsCardinality) {
+  BlockProcessingMetrics total, delta;
+  total.add_collation(BlockChain::master, BlockResult::ok, 0.003, {.real = 0.02, .cpu = 0.001}, 0.0);
+  // Detailed phases remain cumulative counters and must not add distribution observations.
+  total.add_collation_phase(BlockChain::master, BlockResult::ok, CollationPhase::preinit, {.real = 0.01, .cpu = 0.005});
+  delta.add_collation(BlockChain::master, BlockResult::ok, 0.7, {.real = 1.2, .cpu = 0.4}, 0.0);
+  delta.add_validation(BlockChain::shard, BlockResult::error, 130.0, {.real = 60.0, .cpu = -1.0}, 130.0);
+  total += delta;
+
+  auto out = render(total, "");
+  ASSERT_EQ(1u, count_of(out, "# TYPE block_processing_duration_seconds histogram\n"));
+  // Fixed cardinality: operation * chain * result * clock = 2 * 2 * 2 * 3 cells. There is no
+  // phase axis on this family, so adding new detailed timers does not multiply histogram series.
+  ASSERT_EQ(24u, count_of(out, "block_processing_duration_seconds_count{"));
+  ASSERT_EQ(24u * 17u, count_of(out, "block_processing_duration_seconds_bucket{"));
+
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_count{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "clock=\"elapsed\"} 2.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "clock=\"elapsed\"} 0.703000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_bucket{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "clock=\"elapsed\",le=\"0.005\"} 1.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_bucket{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "clock=\"elapsed\",le=\"1\"} 2.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "clock=\"real\"} 1.220000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "clock=\"cpu\"} 0.401000"));
+  ASSERT_TRUE(
+      has_line(out,
+               "block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"master\",result=\"ok\","
+               "clock=\"elapsed\"} 0.700000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_phase_recent_max_seconds{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "phase=\"preinit\",clock=\"real\"} 0.010000"));
+
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_bucket{operation=\"validate\",chain=\"shard\","
+                       "result=\"error\",clock=\"elapsed\",le=\"120\"} 0.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_bucket{operation=\"validate\",chain=\"shard\","
+                       "result=\"error\",clock=\"elapsed\",le=\"+Inf\"} 1.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_bucket{operation=\"validate\",chain=\"shard\","
+                       "result=\"error\",clock=\"real\",le=\"60\"} 1.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_sum{operation=\"validate\",chain=\"shard\",result=\"error\","
+                       "clock=\"cpu\"} 0.000000"));
+
+  // The pre-existing cumulative family is merged alongside the distributions.
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_seconds_total{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "phase=\"total\",clock=\"elapsed\"} 0.703000"));
+}
+
+TEST(Metrics, BlockProcessingDropsNonFiniteTimerSamplesIndependently) {
+  BlockProcessingMetrics metrics;
+  metrics.add_collation(BlockChain::shard, BlockResult::ok, std::numeric_limits<double>::quiet_NaN(),
+                        {.real = std::numeric_limits<double>::infinity(), .cpu = 0.25}, 0.0);
+
+  auto out = render(metrics, "");
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                       "clock=\"elapsed\"} 0.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                       "clock=\"real\"} 0.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                       "clock=\"cpu\"} 1.000000"));
+  ASSERT_TRUE(out.find("block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                       "phase=\"total\",clock=\"elapsed\"") == std::string::npos);
+  ASSERT_TRUE(out.find("block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                       "phase=\"total\",clock=\"real\"") == std::string::npos);
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                       "phase=\"total\",clock=\"cpu\"} 0.250000"));
+}
+
+TEST(MetricsGolden, BlockProcessing) {
+  ASSERT_EQ(families({
+                "ton_block_processing_seconds counter",
+                "ton_block_processing_duration_seconds histogram",
+                "ton_block_processing_duration_recent_max_seconds gauge",
+                "ton_block_processing_phase_recent_max_seconds gauge",
+                "ton_collation_ext_messages counter",
+                "ton_collation_transactions counter",
+                "ton_collation_gas counter",
+                "ton_collation_block_bytes counter",
+                "ton_collation_collated_data_bytes counter",
+                "ton_collation_ext_messages_offered counter",
+                "ton_collation_want_split counter",
+                "ton_collation_overload counter",
+            }),
+            emitted_families([](Context ctx) { ctx.collect(BlockProcessingMetrics{}); }));
+}
+
 TEST(Metrics, ConsensusRoundFoldsConsecutiveMarks) {
   ConsensusMetrics metrics;
   // collate 0.02, publish 0.003, validate_wait 0.001, validate 0.04, notarize_vote 0.002,
@@ -1061,11 +1228,12 @@ TEST(Metrics, ConsensusRoundSkipsStagesWithoutBothMarks) {
 TEST(Metrics, ConsensusMetricsClampAndMerge) {
   ConsensusMetrics reported, total;
   reported.observe_stage(BlockChain::shard, ConsensusStage::notarize_cert, -0.5);  // cert seen before our own vote
-  reported.observe_stage(BlockChain::shard, ConsensusStage::apply, 1e9);           // wall clock stepped mid-stage
+  reported.observe_stage(BlockChain::shard, ConsensusStage::apply, 1e9);           // corrupt/outlier duration input
   reported.observe_slot_gap(BlockChain::shard, 1e9);
   reported.observe_slot_gap(BlockChain::shard, 0.3);
-  reported.observe_slot_lead(BlockChain::shard, -0.2);              // wall clock stepped across the handoff
-  reported.observe_collate_finish_offset(BlockChain::shard, -0.8);  // finished before the slot began
+  reported.observe_slot_lead(BlockChain::shard, -0.2);  // corrupt negative duration input
+  reported.observe_slot_mark(BlockChain::shard, ConsensusMark::collate_finish,
+                             -0.8);  // finished before the slot began
   reported.add_round(BlockChain::shard, ConsensusRoundOutcome::empty);
   total += reported;
   total += reported;
@@ -1079,8 +1247,13 @@ TEST(Metrics, ConsensusMetricsClampAndMerge) {
   ASSERT_TRUE(has_line(out, "ton_consensus_slot_gap_seconds_sum{chain=\"shard\"} 7200.600000"));
   ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_sum{chain=\"shard\"} 0.000000"));
   ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_count{chain=\"shard\"} 2.000000"));
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_sum{chain=\"shard\"} 0.000000"));
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_count{chain=\"shard\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_gap_recent_max_seconds{chain=\"shard\"} 3600.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_sum{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"before\"} 1.600000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_count{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"after\"} 2.000000"));
   ASSERT_TRUE(has_line(out, "ton_consensus_rounds_total{chain=\"shard\",outcome=\"empty\"} 2.000000"));
   ASSERT_TRUE(has_line(out, "ton_consensus_rounds_total{chain=\"master\",outcome=\"skipped\"} 0.000000"));
 }
@@ -1106,27 +1279,41 @@ TEST(Metrics, ConsensusHandoffObservesBothSides) {
   ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_count{chain=\"shard\"} 0.000000"));
 }
 
-TEST(Metrics, ConsensusCollateFinishOffsetIsMeasuredFromTheSlotStart) {
+TEST(Metrics, ConsensusSlotMarksPreserveBothSidesOfSlotZero) {
   ConsensusMetrics metrics;
-  // A shard collation is launched a slot early, so on an idle chain it finishes before the slot it
-  // targets even starts: zero work past the slot start, which is what an all-zero histogram means.
-  metrics.observe_collate_finish_offset(BlockChain::shard, -0.9);
-  metrics.observe_collate_finish_offset(BlockChain::shard, 0.0);
-  // Under load it overruns instead, and the mean finish lands 0.3 / 3 = 0.1 s past the slot start.
-  metrics.observe_collate_finish_offset(BlockChain::shard, 0.3);
-  // The masterchain launches at the slot start itself, so its offset is the whole collation.
-  metrics.observe_collate_finish_offset(BlockChain::master, 0.12);
+  metrics.observe_slot_mark(BlockChain::shard, ConsensusMark::collate_finish, -0.9);
+  metrics.observe_slot_mark(BlockChain::shard, ConsensusMark::collate_finish, 0.0);
+  metrics.observe_slot_mark(BlockChain::shard, ConsensusMark::collate_finish, 0.3);
+  metrics.observe_slot_mark(BlockChain::master, ConsensusMark::collate_finish, 0.12);
 
   auto out = render(metrics, "ton");
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_count{chain=\"shard\"} 3.000000"));
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_sum{chain=\"shard\"} 0.300000"));
-  ASSERT_TRUE(
-      has_line(out, "ton_consensus_collate_finish_offset_seconds_bucket{chain=\"shard\",le=\"0.001\"} 2.000000"));
-  ASSERT_TRUE(
-      has_line(out, "ton_consensus_collate_finish_offset_seconds_bucket{chain=\"shard\",le=\"0.25\"} 2.000000"));
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_bucket{chain=\"shard\",le=\"0.5\"} 3.000000"));
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_sum{chain=\"master\"} 0.120000"));
-  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_count{chain=\"master\"} 1.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_count{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"before\"} 3.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_sum{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"before\"} 0.900000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_sum{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"after\"} 0.300000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_bucket{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"after\",le=\"0\"} 2.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_bucket{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"after\",le=\"0.001\"} 2.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_bucket{chain=\"shard\",mark=\"collate_finish\","
+                       "side=\"after\",le=\"0.5\"} 3.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_seconds_sum{chain=\"master\",mark=\"collate_finish\","
+                       "side=\"after\"} 0.120000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_recent_max_seconds{chain=\"shard\","
+                       "mark=\"collate_finish\",side=\"before\"} 0.900000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_consensus_collator_slot_mark_recent_max_seconds{chain=\"shard\","
+                       "mark=\"collate_finish\",side=\"after\"} 0.300000"));
 }
 
 TEST(MetricsGolden, Consensus) {
@@ -1135,7 +1322,11 @@ TEST(MetricsGolden, Consensus) {
                 "ton_consensus_stage_seconds histogram",
                 "ton_consensus_slot_gap_seconds histogram",
                 "ton_consensus_slot_lead_seconds histogram",
-                "ton_consensus_collate_finish_offset_seconds histogram",
+                "ton_consensus_slot_gap_recent_max_seconds gauge",
+                "ton_consensus_slot_lead_recent_max_seconds gauge",
+                "ton_consensus_collator_slot_mark_seconds histogram",
+                "ton_consensus_collator_slot_mark_recent_max_seconds gauge",
+                "ton_consensus_stage_recent_max_seconds gauge",
                 "ton_consensus_rounds counter",
             }),
             emitted_families([](Context ctx) { ctx.collect(ConsensusMetrics{}); }));

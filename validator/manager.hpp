@@ -788,7 +788,6 @@ class ValidatorManagerImpl : public ValidatorManager {
   metrics::ConsensusMetrics consensus_metrics_;
 
   void log_collate_query_stats(CollationStats stats) override;
-  void log_collation_external_stats(ShardIdFull shard, CollationStats::ExternalMessages stats) override;
   void log_validate_query_stats(ValidationStats stats) override;
   void add_consensus_metrics(metrics::ConsensusMetrics metrics) override {
     consensus_metrics_ += metrics;

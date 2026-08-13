@@ -116,6 +116,11 @@ panels need builds that expose the `ton_actor_*` metric families. Set **Slot (s)
 network's chain configuration; it supplies target context and the denominator for collation-budget
 ratios, but never changes the measured block-rate series.
 
+Triage thresholds for CPU-worker occupancy, IO-worker occupancy, and kernel RX overflow use a
+fixed five-minute rate window. Zooming the dashboard therefore cannot change whether the same raw
+traffic or worker load crosses a health threshold; exploratory detail panels continue to use
+Grafana's scrape-safe `$__rate_interval`.
+
 ## ton-blockchain.json — "TON Blockchain"
 
 The blockchain drill-down starts with separate masterchain and shardchain rates, chain age/lag,
@@ -127,8 +132,10 @@ reporter exports it; otherwise the dashboard falls back to the older reporter-me
 Shardchain has no global seqno, so its rate uses the median only to reconcile
 duplicate canonical applied-block streams from healthy nodes. Both rates intentionally ignore the
 instance selector and validator count. Collation is summed across rotating collators, and validation
-rates are divided by active validators. Production panels expose time per attempt, an
-additive outer collation pipeline with elapsed/real totals, nested transaction/storage work,
+rates are divided by active validators. Production panels expose successful-event p50/p95 over fixed
+five-minute windows for elapsed, real and CPU time, exact retained total and phase maxima split
+between success and failed/retry attempts with node attribution, per-node CPU s/s, an additive outer collation work decomposition,
+nested transaction/storage work,
 `want_split`, overload reasons, block work, and size. The external section separates global
 admission from selected-chain execution and shows rejection and local-removal reasons,
 backlog, and oldest-entry age. Its stages are correlated signals, not a conservation funnel.
@@ -140,7 +147,7 @@ cards are compact, instant summaries: gauges show the latest scrape, current flo
 one-minute window, and deliberately smoothed ratios carry their window in the title (for example,
 10m). The six chain-state cards are repeated immediately below as normal time series with a visible
 Y-axis and Last/Min/Max values for diagnosis. Replicated age and lag histories combine worst, p95,
-average, and minimum because their node spread is diagnostic. Block-rate histories instead show one
+median, average, and best (minimum) because their node spread is diagnostic. Block-rate histories instead show one
 chain-level series; selecting an individual reporter cannot redefine the blockchain. The
 discarded-candidate estimate is fleet-wide within the selected jobs and
 intentionally ignores the instance selector because collators rotate. It renders no data during a
@@ -150,20 +157,29 @@ transaction-storage, RocksDB commit, and file-sync counters visible without top-
 deployment input used by target guides and budget ratios; block rate itself always comes from chain
 state and is never normalized by that input.
 
-The consensus-round row goes below block granularity: the stacked stages say whether a slot's time
-went to collating, publishing, waiting for a certificate, voting, or applying, the per-node stage
-panel beside them says on *which* node each of those steps was slow, and slot handoff dead time says
-how much of the slot went nowhere at all — the gap between accepting one block and starting the next
-collation, with pipelined handoffs counted as an explicit zero. Stages are attribution, not a
+The consensus-round row goes below block granularity: the collator-view timeline plots actual local
+events against their target slot start (negative is pre-roll, zero is slot start), stage p50/p95
+shows whether time went to collating, publishing, waiting for a certificate, voting, or applying,
+the per-node stage panel says on *which* node each step was slow, and slot handoff dead time says
+how much of the slot went nowhere at all — the gap between prior-slot local completion and starting
+the next collation, with pipelined handoffs counted as an explicit zero. Full blocks complete after
+local apply (including storage/fsync); empty/skipped slots complete at their certificate. Stages are attribution, not a
 partition of the slot: each is observed only by the nodes holding both of its timestamps, so
-`collate` and `publish` come from that slot's collator alone, and only accepted rounds are folded.
+`collate` and `publish` come from that slot's collator alone. The slot timeline is explicitly the
+local collator's path for winning full-block candidates: remote validators do not have its
+authoritative slot zero, and empty/losing candidates are absent. Its p95 before
+and after lines are independent zero-padded sides, not signed quantiles, and no quantile is stacked.
+Timeline and handoff distributions always pool all rotating collators in the selected jobs and
+ignore the Instance selector; retained extremes use that identical population while preserving the
+winning reporter's labels for attribution.
 Round outcomes add the empty-block and skipped-slot halves of the same handoff signature, averaged
 over the validators that actually observed rounds so a non-participating node cannot dilute them.
 
-The same chain-scope/per-node pairing runs through block production: the stacked collation pipeline
-and the validation phase lines are the fleet's decomposition of a block, and the two `▾` "phases by
-node" panels beside them are the same decomposition kept per node — which collator, and which
-validator, is slow in which phase. Collation is sparse by construction (one node holds each slot);
+The same chain-scope/per-node pairing runs through block production: successful-event quantiles and
+exact recent maxima split by outcome show typical, p95, worst-success and worst-failure cases;
+real/CPU phase panels explain the cause; and the
+two `▾` "phases by node" panels identify which collator or validator is slow in which phase.
+Collation is sparse by construction (one node holds each slot);
 validation is dense (every validator validates every block), so the spread between worst and median
 means more there.
 

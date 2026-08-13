@@ -356,16 +356,35 @@ std::string show_shard(const ton::ShardIdFull blk_id) {
 bool Collator::fatal_error(td::Status error) {
   error.ensure_error();
   LOG(ERROR) << "cannot generate block candidate for " << show_shard(shard_) << " : " << error.to_string();
-  if (busy_) {
+  if (!fatal_error_status_) {
+    fatal_error_was_busy_ = std::exchange(busy_, false);
+    fatal_error_status_.emplace(std::move(error));
+    // fatal_error() is frequently called from inside ScopedRealCpuTimer scopes. Finish on the
+    // next actor turn so every active scope unwinds into stats_ before we snapshot it. This is
+    // especially important for a retry: the failing phase is usually the evidence operators need.
+    td::actor::send_closure_later(actor_id(this), &Collator::finish_fatal_error);
+  }
+  return false;
+}
+
+void Collator::finish_fatal_error() {
+  CHECK(fatal_error_status_);
+  auto error = std::move(*fatal_error_status_);
+  fatal_error_status_.reset();
+  if (fatal_error_was_busy_) {
     if (allow_repeat_collation_ && error.code() != ErrorCode::cancelled && params_.attempt_idx + 1 < MAX_ATTEMPTS &&
         !params_.is_hardfork && !timeout_.is_in_past()) {
       CollateParams new_params = params_;
       ++new_params.attempt_idx;
       LOG(WARNING) << "Repeating collation (attempt #" << new_params.attempt_idx << ")";
-      if (stats_.ext_msgs_total != 0) {
-        td::actor::send_closure(manager, &ValidatorManager::log_collation_external_stats, shard_,
-                                stats_.external_messages());
-      }
+      // A retry is a complete failed attempt for observability purposes. Reporting the whole
+      // query preserves its elapsed/real/CPU time, detailed phases, and external-message outcomes;
+      // the older external-only path silently discarded exactly the expensive attempt operators
+      // need when diagnosing overload. log_collate_query_stats owns external accounting too, so
+      // there is no separate external-only report.
+      finalize_stats();
+      stats_.status = error.clone();
+      td::actor::send_closure(manager, &ValidatorManager::log_collate_query_stats, std::move(stats_));
       run_collate_query(std::move(new_params), manager, std::move(cancellation_token_), std::move(main_promise));
     } else {
       LOG(INFO) << "collation failed in " << perf_timer_.elapsed() << " s " << error;
@@ -375,10 +394,9 @@ bool Collator::fatal_error(td::Status error) {
       td::actor::send_closure(manager, &ValidatorManager::log_collate_query_stats, std::move(stats_));
       main_promise.set_error(std::move(error));
     }
-    busy_ = false;
   }
+  fatal_error_was_busy_ = false;
   stop();
-  return false;
 }
 
 /**
@@ -6632,6 +6650,9 @@ void Collator::finalize_stats() {
   }
   stats_.cc_seqno = params_.validator_set.not_null() ? params_.validator_set->get_catchain_seqno() : 0;
   stats_.collated_at = td::Clocks::system();
+  if (block_candidate) {
+    block_candidate->collated_at_monotonic = td::Timestamp::now().at();
+  }
   stats_.attempt = params_.attempt_idx;
   stats_.is_validator = params_.collator_node_id.is_zero();
   stats_.self = stats_.is_validator ? PublicKey(pubkeys::Ed25519(params_.creator)).compute_short_id()

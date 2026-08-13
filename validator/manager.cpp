@@ -3389,11 +3389,6 @@ void ValidatorManagerImpl::log_collate_query_stats(CollationStats stats) {
   }
 }
 
-void ValidatorManagerImpl::log_collation_external_stats(ShardIdFull shard, CollationStats::ExternalMessages stats) {
-  auto chain = shard.is_masterchain() ? metrics::BlockChain::master : metrics::BlockChain::shard;
-  add_collation_external_metrics(chain, metrics::BlockResult::error, stats);
-}
-
 void ValidatorManagerImpl::add_collation_external_metrics(metrics::BlockChain chain, metrics::BlockResult result,
                                                           CollationStats::ExternalMessages stats) {
   auto add = [&](metrics::CollationExternalOutcome outcome, td::uint64 count) {

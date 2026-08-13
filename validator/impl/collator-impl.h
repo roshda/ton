@@ -276,6 +276,7 @@ class Collator final : public td::actor::Actor {
   bool fatal_error(td::Status error);
   bool fatal_error(int err_code, std::string err_msg);
   bool fatal_error(std::string err_msg, int err_code = -666);
+  void finish_fatal_error();
   void check_pending();
   void after_get_mc_state(td::Result<std::pair<Ref<MasterchainState>, BlockIdExt>> res, td::PerfLogAction token);
   void after_get_shard_state(int idx, td::Result<Ref<ShardState>> res, td::PerfLogAction token);
@@ -424,6 +425,8 @@ class Collator final : public td::actor::Actor {
 
  private:
   CollationStats stats_;
+  std::optional<td::Status> fatal_error_status_;
+  bool fatal_error_was_busy_{false};
 
   void finalize_stats();
 

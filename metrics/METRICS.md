@@ -473,6 +473,9 @@ chain truth.
 | `ton_collated_blocks_total` | counter | `chain=master\|shard`, `result=ok\|error` | Block collations attempted by this node, by outcome. Process-lifetime: resets to 0 on restart. All four cells are always emitted; on a node that does not collate they stay 0. |
 | `ton_validated_blocks_total` | counter | same | Block validations (candidate checks) by this node, same semantics; on a node that does not validate the cells stay 0. |
 | `ton_block_processing_seconds_total` | counter | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `phase`, `clock=elapsed\|real\|cpu` | Seconds accumulated in existing per-block timing statistics. `phase="total",clock="elapsed"` is end-to-end time; `real` and `cpu` expose instrumented work phases. Process-lifetime, reset on restart. |
+| `ton_block_processing_duration_seconds` | histogram | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `clock=elapsed\|real\|cpu` | One whole-operation observation per attempt. `elapsed` is end-to-end wall time, `real` is attributed wall time and `cpu` is process CPU consumed. The fixed label set deliberately omits phase so event p50/p95/p99 remain affordable. |
+| `ton_block_processing_duration_recent_max_seconds` | gauge | same | Exact maximum whole-operation observation retained by each exporter for roughly 10–20 minutes. Two alternating ten-minute generations avoid scrape-side mutation; the value expires at a generation boundary and therefore falls in a cliff. |
+| `ton_block_processing_phase_recent_max_seconds` | gauge | `operation`, `chain`, `result`, `phase`, `clock=real\|cpu` | Exact retained maximum for each instrumented work phase, with the same roughly 10–20 minute semantics. This is the phase attribution companion to the bounded-cardinality total histogram. |
 | `ton_collation_ext_messages_total` | counter | `chain=master\|shard`, `result=ok\|error`, `outcome=filtered\|skipped_backpressure\|included\|rejected` | External messages dequeued by collation attempts. Outcomes partition the messages considered by each attempt; discarded automatic retries use `result="error"`. `included` means execution succeeded in that attempt, not that the message was applied on-chain; use `result="ok"` for completed candidates. Per-collator events: exactly one node emits per attempt, so `sum()` over the fleet is the chain-wide rate. |
 | `ton_collation_transactions_total` | counter | `chain=master\|shard` | Transactions in successfully collated candidates. |
 | `ton_collation_gas_total` | counter | same | Gas used by successfully collated candidates. |
@@ -494,18 +497,29 @@ samples are emitted thereafter, including zeros. Split and overload cells are em
 Only valid phase/clock pairs are emitted: work-time phases have `real` and `cpu`; `total` also has
 end-to-end `elapsed`; `wait_externals`, `active`, and `waiting` are elapsed observations.
 
+The total duration histogram uses fixed buckets from 1 ms through 120 s plus `+Inf`; dashboard tail
+panels deliberately use a fixed five-minute rate window so zooming does not redefine p95. A
+retained maximum is not a quantile and cannot be averaged: keep it per node, then choose the fleet
+worst and preserve that node's labels. Compare elapsed, real and CPU together. Elapsed minus real
+exposes waits outside the timed work; real rising while CPU stays flat points to blocking or
+descheduling inside a timed scope (notably filesystem sync on macOS); real and CPU rising together
+points to computation. The dashboard keeps successful p50/p95 separate, but shows retained total
+and phase maxima for both success and failed/retry attempts. Phase real/CPU timers can overlap and
+remain attribution signals rather than an additive partition.
+
 These phases are attribution signals, not a partition of elapsed time. Instrumented scopes can nest
 or overlap, and account validation can run in parallel, so phase sums — especially validation real
 or CPU work — may exceed end-to-end elapsed time. Error-phase timings are safe but best-effort: completed
-scopes are recorded, while a scope still active when failure is reported may be omitted. Collation reports
-only the final attempt. Likewise, plot `want_split` separately from overload reasons: `want_split` reflects
+scopes are recorded, while a scope still active when failure is reported may be omitted. Every discarded
+internal collation retry is reported as its own failed attempt before the next one starts. Likewise, plot
+`want_split` separately from overload reasons: `want_split` reflects
 weighted history, while an overload reason identifies only the current block's contribution to that history.
 
 For collation externals, `filtered` failed registration, `skipped_backpressure` was left pending because
 the outbound queue was large, and `rejected` did not make it into that candidate, normally because the
 TVM rejected it (for example, an earlier included copy already advanced the seqno) or because processing
 aborted the attempt. Execution attempts are the sum of `included` and `rejected`.
-Unlike the timing family, external outcomes include discarded intermediate retry attempts. All 16
+External outcomes and timing both include discarded intermediate retry attempts. All 16
 chain/result/outcome cells and both applied-message cells are emitted from boot, including zeros.
 
 The five collation-work families count only successful final attempts. Sum them across collators and
@@ -522,53 +536,54 @@ churn of cc rotation. Nothing is measured on the consensus critical path beyond 
 
 | metric | type | labels | meaning |
 |---|---|---|---|
-| `ton_consensus_stage_seconds` | histogram | `chain=master\|shard`, `stage` | One observation per stage per **accepted** round, from this node's own clock. `stage` names the interval that ends at the event it is named for: `collate` (collation started → finished), `publish` (collated → the candidate exists locally: signing and publication), `validate_wait` (candidate received → validation started), `validate` (validation started → finished), `notarize_vote` (validated → we voted to notarize), `notarize_cert` (our notarize vote → the notarization certificate), `finalize_vote` (notarization certificate → we voted to finalize), `finalize_cert` (our finalize vote → the finalization certificate), `apply` (finalization certificate → accept_block finished: the block written, applied to state, and broadcast — local post-consensus work, not the acceptance decision). |
-| `ton_consensus_slot_gap_seconds` | histogram | `chain=master\|shard` | Handoff dead time: how long after accepting slot *n*−1 this node started collating slot *n*. An explicit `0` is observed instead when collation of a later slot was already running at that accept, so healthy pipelining is counted rather than omitted. One observation per accepted slot this node also collated around. |
-| `ton_consensus_slot_lead_seconds` | histogram | `chain=master\|shard` | Handoff head start: how long the collation of the next slot had already been running when slot *n*−1 was accepted. The other side of the same handoff — an explicit `0` where the collation only started after the accept, so the two families always have the same count. |
-| `ton_consensus_collate_finish_offset_seconds` | histogram | `chain=master\|shard` | How far past the start of its own slot a collation actually finished: `collate finished − slot start`, one observation per collation this node finished. The slot start is the deadline the collation was launched against — on a shard the wait-for-externals deadline, which is one `target_rate` after the launch; on the masterchain there is no pre-roll (`start_collate_before = 0`), so the slot start *is* the launch and the offset is the whole collation. Finishing **before** the slot start is the idle fast path and is observed as an explicit `0`, so an all-zero histogram means collation always beat the slot start. |
+| `ton_consensus_stage_seconds` | histogram | `chain=master\|shard`, `stage` | One observation per winning full-block candidate whenever this node has both marks bounding a stage. `stage` names the interval that ends at the event it is named for: `collate` (collation started → finished), `publish` (collated → the candidate exists locally: signing and publication), `validate_wait` (candidate received → validation started), `validate` (validation started → finished), `notarize_vote` (validated → local vote signing began), `notarize_cert` (vote signing began → the certificate was persisted locally), `finalize_vote` (notarization certificate persisted → local finalize signing began), `finalize_cert` (finalize signing began → the finalization certificate was persisted locally), `apply` (finalization certificate persisted → accept_block finished: the block written, applied to state, and broadcast). The certificate stages deliberately include keyring signing, network/quorum wait, and local certificate storage/fsync; they are not pure network latency. Late marks are folded too: observing finality does not permanently discard stages whose endpoints arrive just afterward. Empty/losing/abandoned candidates do not enter this latency population. |
+| `ton_consensus_stage_recent_max_seconds` | gauge | `chain=master\|shard`, `stage` | Exact maximum stage observation retained by each exporter for roughly 10–20 minutes. Keep it per node for attribution, then select the fleet maximum; it is the single-event worst-case companion to the stage histogram's p50/p95. |
+| `ton_consensus_slot_gap_seconds` | histogram | `chain=master\|shard` | Handoff dead time: how long after slot *n*−1 completed locally this node started collating slot *n*. Full-block completion is `accept_block` finishing (so storage/fsync stays visible); empty/skip completion is its certificate. An explicit `0` is observed instead when the next collation was already running. |
+| `ton_consensus_slot_lead_seconds` | histogram | `chain=master\|shard` | Handoff head start: how long the next slot's collation had already been running when slot *n*−1 completed locally. The other side of the same handoff — an explicit `0` where collation only started afterward, so the two families always have the same count. |
+| `ton_consensus_slot_gap_recent_max_seconds` | gauge | `chain=master\|shard` | Exact retained worst handoff dead time for roughly 10–20 minutes, kept per exporter for collator attribution. |
+| `ton_consensus_slot_lead_recent_max_seconds` | gauge | `chain=master\|shard` | Exact retained worst handoff head start with the same semantics. Draw it below zero; it may come from a different handoff than the worst gap. |
+| `ton_consensus_collator_slot_mark_seconds` | histogram | `chain=master\|shard`, `mark`, `side=before\|after` | Actual local-collator event position for a winning full-block candidate against the scheduled start of its target slot. Marks are `collate_start`, `collate_finish`, `candidate_received`, `validation_start`, `validation_finish`, `notarize_vote`, `notarize_cert`, `finalize_vote`, `finalize_cert`, and `apply`. A signed position is represented by two non-negative observations: `before=max(slot_start−event,0)` and `after=max(event−slot_start,0)`, so a signed mean is `mean(after)−mean(before)`. Both sides receive every event and the opposite side is explicitly zero-padded; the histogram has an exact `le="0"` bucket. Because the two populations are identical, `p50(after)−p50(before)` is also a valid signed median, but this does not generalize to p95. Empty, losing and abandoned candidates are excluded. This family is intentionally collator-local: remote validators do not carry the collator's authoritative slot zero. |
+| `ton_consensus_collator_slot_mark_recent_max_seconds` | gauge | same | Exact retained maximum on each zero-padded side for roughly 10–20 minutes. Draw the `before` value below zero and the `after` value above zero; keep node labels until selecting the fleet worst. The two sides may come from different events and must not be subtracted into a fictitious signed maximum. |
 | `ton_consensus_rounds_total` | counter | `chain`, `outcome=accepted\|empty\|skipped` | How slots ended, as seen by this node: `accepted` — a candidate carrying a block was accepted; `empty` — the accepted candidate carried no block (the empty-block signature of a collator handoff); `skipped` — a skip certificate was observed for a slot. |
 
-All four histograms use the standard duration buckets (1 ms … 30 s, log-scale), so all of it is
-`stage × chain` bounded: 9 × 2 cells for stages, 2 each for the slot gap, the slot lead and the
-collate finish offset, 6 round-outcome cells. Every cell is emitted from boot, including zeros.
+All consensus histogram families use an exact zero bucket followed by duration buckets from 1 ms
+through 3600 s plus `+Inf`. The slot-mark family has 10 marks × 2 chains × 2 sides; the other
+families are `stage × chain` or one cell per chain. Every cell is emitted from boot, including zeros.
 
-**Clock caveat.** The marks are wall-clock readings, not monotonic ones: a consensus event stamps
-itself with `td::Clocks::system()` (`validator/consensus/types.cpp`), which resolves to
-`td::Time::system_now()` → `UTCClock::now()` → `std::chrono::system_clock` — settable and
-NTP-adjustable, unlike `td::Time::now()`, which is `std::chrono::steady_clock` based. A clock step
-therefore lands whole in whichever stage spans it. Switching the marks to a monotonic clock is not
-the fix, because the very same timestamps are serialized as `ts` into the `consensus-trace` JSON
-carried by the session logs (`validator/consensus/trace-collector.cpp`), where they are unix times
-an operator correlates against every other log; seconds-since-boot would make those unreadable. So
-the timestamps stay unix and the *derived durations* are bounded instead: every stage, slot-gap,
-slot-lead and collate-finish-offset observation is clamped into `[0, 3600]` before it enters a
-histogram. Zero already absorbed a stage running backwards; the hour bound sits far past both the
-top bucket (30 s) and any honest stage, so it never touches a real sample while keeping a stepped
-clock out of `_sum`. A step still shows up as one absurd observation in `+Inf`, which is the right
-reading: a stage nobody spent an hour in means that node's clock moved, not that consensus stalled.
+**Clock boundary.** Every consensus event captures two local timestamps. `ts()` remains Unix time
+and is serialized unchanged into `consensus-trace` for log correlation; `monotonic_ts()` never
+crosses the wire and is used for all Prometheus subtraction. Slot start and collator completion
+likewise carry private steady-clock values beside their legacy Unix fields. NTP adjustment therefore
+cannot manufacture a negative or one-hour stage, and the TL/log schema stays byte-for-byte
+compatible. Derived observations are still clamped to `[0, 3600]` as a corruption guard. A stage
+that legitimately runs backwards because a certificate arrived before this node started signing is
+clamped to zero rather than dropped, so counts stay comparable.
 
 A stage is observed only when this node holds **both** of its marks, which is what makes the
 populations differ per stage rather than per node: `collate` and `publish` exist only on the node
 that collated that slot, and a validator that never voted contributes nothing after
 `validate`. `publish` is deliberately **not** propagation: the collation timestamps exist only on the
-collator itself, and a receiver's clock cannot be differenced against a producer's. Only accepted
-rounds are folded — candidates that lost or were abandoned leave no sample — and a stage that runs
+collator itself, and a receiver's clock cannot be differenced against a producer's. Only a winning
+full-block candidate is folded, including marks delivered just after its finality; empty, losing,
+and abandoned candidates do not contribute to the latency distribution. A stage that runs
 backwards (a certificate can arrive before this node votes) is clamped to zero rather than dropped,
 so the counts stay comparable across stages of the same round.
 
 The slot gap is the number that attributes a stalled chain to the handoff rather than to collation or
 validation: `rate(ton_consensus_slot_gap_seconds_sum[5m])` is the fraction of wall-clock time this
-node spent between accepting a block and starting the next collation. Two things end up in it, and
+node spent between prior-slot local completion and starting the next collation. Completion means
+`accept_block`/apply finished for a full block, so storage and fsync stay inside the prior round; an
+empty or skipped slot completes at its certificate. Two things end up in the gap, and
 both are time the chain did not spend producing: the slack left over when a round finished early and
 the next slot is still scheduled ahead (leader windows are paced by wall clock), and the genuine wait
 at a leader handoff, where the incoming leader cannot start until the previous leader's block
 arrives. It therefore *collapses* toward zero as the chain saturates — a round that no longer fits
-its slot leaves no slack — so read it together with the stage waterfall rather than as a
-larger-is-worse gauge. It is observed only by the node that collates around that accept, so it is
+its slot leaves no slack — so read it together with stage tails and the slot timeline rather than as a
+larger-is-worse gauge. It is observed only by the node that collates around that completion, so it is
 per-collator evidence; sum bucket rates across collators before taking a quantile.
 
-The gap and the lead are two sides of one handoff, measured from the same moment — the accept of
-slot *n*−1 — in the two directions time can run from it. The gap is dead time *after* it: collation
+The gap and the lead are two sides of one handoff, measured from the same moment — slot *n*−1's
+local completion — in the two directions time can run from it. The gap is dead time *after* it: collation
 of the next slot had not started yet, and this is how long it took to. The lead is the head start
 *before* it: collation of the next slot was already running, and this is how long it had been. Every
 handoff this node observes contributes exactly one observation to each family, and by construction
@@ -580,17 +595,18 @@ through it. The gap alone cannot say that: it records the pipelined case as a ze
 magnitude away, so a chain collating 300 ms ahead and a chain starting the instant it can both read
 as a gap of zero. That magnitude is also what fills the elapsed `collate` time on a pipelining
 chain — the collator starts early and then idles to the slot boundary and for externals — which is
-why the dashboard's round stack splits collation into its wait and its work.
+why elapsed collation and the handoff should be read beside the real/CPU decomposition.
 
-The collate finish offset is what turns those slot-anchored stacks from a bound into a timeline. A
-stack drawn from durations has to place all the work above zero even when part of it ran during the
-pre-roll, so it reads conservatively against the slot budget; this family is the one wall-clock
-moment that says where the collation actually ended. Read it as a mean per collation —
-`sum(rate(..._sum[5m])) / sum(rate(..._count[5m]))` — and draw it as a line across the stack: the
-stack stays the work decomposition, the line is the truth. On an idle chain with a slot of pre-roll,
-collation finishes before the slot even starts and the line sits at zero, so the whole stack above
-it is work that already happened. It rises off zero exactly when collation stops fitting in its
-head start, which is the moment the conservative reading and the real one start to agree.
+The collator slot-mark family supplies the actual slot-relative timeline. For each mark, calculate
+the signed mean as `mean(side="after") − mean(side="before")` and the signed median as the same
+difference of p50s. Either can be negative when collation starts or finishes in the pre-roll, zero
+at the scheduled slot start, and positive afterward. Higher side quantiles are deliberately
+one-sided and zero-padded. For example, the after p95 answers “how late
+were the slowest 5%, with every early event counted as zero”; it is not the p95 of a signed random
+variable. Draw marks as independent lines or points, never stack them or add them to duration
+stages. This view contains only winning full-block candidates on the rotating collators' local path;
+the stage histogram remains the portable cross-validator timing view. Dashboard mean and side tails
+use the same fixed five-minute window.
 
 Round outcomes are counted by every validator that accepted the round, so a fleet `sum()` multiplies
 each round by the number of reporters — reconcile with a median or select one instance. The shares
@@ -656,8 +672,9 @@ different points in a packet's life, and several drop paths are unmetered.
 Recipes for the questions this surface was built to answer. Rules that keep histogram math honest:
 `le` must survive every `by (…)` clause, always `rate()` bucket counters before quantiles, and when
 aggregating across nodes sum the bucket rates *before* `histogram_quantile` — a p95 of per-node
-p95s is not a p95. Quantiles are interpolated within our fixed bucket bounds (1 ms … 30 s,
-log-scale), so read "p95 = 8.3ms" as "p95 is in the 5–10 ms bucket".
+p95s is not a p95. Quantiles are interpolated within each family's fixed bucket bounds (the common
+duration family is 1 ms … 30 s; block-processing and consensus families extend farther), so read
+"p95 = 8.3ms" as "p95 is in the 5–10 ms bucket".
 
 **What am I receiving, by type and QUIC peer class?** Query one transport at a time:
 
@@ -780,8 +797,9 @@ sum by (source) (rate(ton_first_received_total[15m]))
 ```
 
 **Where did the slot go?** The p95 of every consensus stage, chain-wide, and the average dead time
-between the previous block being accepted and collation of the next one starting — then the same
-handoff read from the other side, as the head start collation already had at that accept:
+between prior-slot local completion and collation of the next one starting — then the same handoff
+read from the other side, as the head start collation already had at that completion. Full blocks
+complete when local apply finishes; empty/skipped slots complete at their certificate:
 
 ```promql
 histogram_quantile(0.95, sum by (stage, le) (
@@ -794,7 +812,7 @@ sum(rate(ton_consensus_slot_lead_seconds_sum{chain="shard"}[5m]))
 
 Bucket rates are summed across nodes before the quantile, as everywhere else. The stages are not a
 partition of the slot: each is observed only by the nodes that hold both of its marks (`collate` and
-`publish` only by that slot's collator), and only accepted rounds are folded. Read the second
+`publish` only by that slot's collator). Read the second
 expression — seconds of dead time per handoff — against the slot: that ratio is the share of the
 slot budget the chain never spends producing. Its wall-clock share is the numerator alone (leaders
 rotate but only one collates at a time, so summing over collators does not double-count), divided by
