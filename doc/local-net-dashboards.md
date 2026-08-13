@@ -37,21 +37,45 @@ stack dies in confusing ways days later.
 
 ```bash
 # idle, 8 validators on both masterchain and the shard group, mainnet-like consensus:
-uv run --project test/tontester python benchmark/run_local_net.py \
+uv run python benchmark/run_local_net.py \
   --state "$HOME/ton-localnet/state/manifest.json" \
   --net-dir "$HOME/ton-localnet/net" \
   --validators 8 --shard-validators 8 --rate 0
 
 # same topology under sustained 40 external tx/s:
-#   --rate 40          (spam runs in 600s chunks; each chunk spends fresh wallets)
+uv run python benchmark/run_local_net.py \
+  --state "$HOME/ton-localnet/state/manifest.json" \
+  --net-dir "$HOME/ton-localnet/net" \
+  --validators 8 --shard-validators 8 --rate 40
+
+# smallest delegated-collation topology (no generated state, idle):
+uv run python benchmark/run_local_net.py \
+  --net-dir "$HOME/ton-localnet/one-validator-net" \
+  --validators 1 --collators 1 --rate 0
+
+# Spam runs in 600s chunks; every successful chunk spends fresh wallets.
 # mainnet-parity consensus is the default: MC protocol v0, shard v1,
 # target 400ms, min block interval 300ms. Override with
 #   --mc-protocol / --shard-protocol / --target-ms / --min-block-interval-ms
 ```
 
 Notes:
-- The python process is the supervisor — killing it kills the validators. One net at a time
-  per exporter port range (`--exporter-base`, default 9101 + one port per validator).
+- `--shard-validators` defaults to `min(8, --validators)`, so `--validators 1` is a complete
+  one-validator configuration without another flag. Up to eight dedicated collators can be
+  added with `--collators`; validators occupy exporter ports first, then collators.
+- The Python process is the supervisor. `Ctrl-C`, `SIGTERM`, and `SIGHUP` cancel an active
+  checkpoint/spam process and stop every node (bounded `SIGTERM`, then `SIGKILL`). `SIGKILL`
+  cannot run cleanup, but its stale PID lock is recovered on the next invocation.
+- `--net-dir` is deliberately strict because its contents are erased at startup. The first run
+  must use a nonexistent path. The harness creates `.ton-local-net.json`; later runs accept only
+  that marked directory and refuse a live `.ton-local-net.pid` lock. It also rejects paths that
+  overlap the repository, build tree, or bench state. For an old unmarked net directory, move or
+  remove it manually once, then let the harness create a fresh path.
+- Run one net at a time per port range. `--exporter-base` defaults to 9101 and consumes one port
+  per validator and collator. `--port-base` is the allocation floor; the first node port is
+  `--port-base + 1`.
+- A failed checkpoint or message-load chunk terminates the run after cleaning up nodes. Wallet
+  offsets advance only after a successful chunk, so failed load is never reported as completed.
 - Chain counters restart from zero on every net restart; rate panels show a 2-4 minute hole
   around a restart. That is honest, not a dashboard bug.
 - Machine sizing: a 16-core machine handles 8 RelWithDebInfo validators; 8 *debug*
@@ -80,6 +104,9 @@ scrape_configs:
       - { targets: ["127.0.0.1:9106"], labels: { node: validator-5 } }
       - { targets: ["127.0.0.1:9107"], labels: { node: validator-6 } }
       - { targets: ["127.0.0.1:9108"], labels: { node: validator-7 } }
+      # With --validators 8 --collators 2, dedicated collators follow validators:
+      - { targets: ["127.0.0.1:9109"], labels: { node: collator-0 } }
+      - { targets: ["127.0.0.1:9110"], labels: { node: collator-1 } }
 ```
 
 ```bash
@@ -87,7 +114,9 @@ prometheus --config.file="$HOME/ton-localnet/prometheus.yml" \
            --storage.tsdb.path="$HOME/ton-localnet/prom-data"
 ```
 
-Extra targets beyond the running validator count just show as down ("Targets down" stat).
+For the one-validator/one-collator command above, use only `9101` as `validator-0` and `9102`
+as `collator-0`. Extra targets beyond the running validator + collator count show as down
+("Targets down" stat), so remove the optional collator lines when no collators are running.
 
 ## 5. Grafana
 

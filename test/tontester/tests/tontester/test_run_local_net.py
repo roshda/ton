@@ -1,0 +1,178 @@
+import asyncio
+import importlib.util
+import sys
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[4] / "benchmark/run_local_net.py"
+_SPEC = importlib.util.spec_from_file_location("ton_run_local_net", _SCRIPT)
+if _SPEC is None or _SPEC.loader is None:
+    raise RuntimeError(f"cannot load {_SCRIPT}")
+_MODULE = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = _MODULE
+_SPEC.loader.exec_module(_MODULE)
+run_local_net = cast(Any, _MODULE)
+
+
+def _fake_build(repo: Path) -> Path:
+    build = repo / "build"
+    executables = (
+        build / "utils/generate-random-id",
+        build / "validator-engine/validator-engine",
+        build / "dht-server/dht-server",
+        build / "crypto/create-state",
+    )
+    for executable in executables:
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text("fake\n")
+        executable.chmod(0o700)
+    tonlib_name = "libtonlibjson.dylib" if sys.platform == "darwin" else "libtonlibjson.so"
+    tonlib = build / "tonlib" / tonlib_name
+    tonlib.parent.mkdir(parents=True)
+    tonlib.write_text("fake\n")
+    return build
+
+
+def test_one_validator_defaults_to_one_shard_validator(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    build = _fake_build(repo)
+    config = run_local_net.validate_args(
+        run_local_net.build_parser().parse_args(
+            [
+                "--repo",
+                str(repo),
+                "--build",
+                str(build),
+                "--net-dir",
+                str(tmp_path / "net"),
+                "--validators",
+                "1",
+            ]
+        )
+    )
+
+    assert config.validators == 1
+    assert config.shard_validators == 1
+
+
+@pytest.mark.parametrize("rate", ["nan", "inf", "-1"])
+def test_invalid_rate_is_rejected_before_net_dir_creation(tmp_path: Path, rate: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    build = _fake_build(repo)
+    net_dir = tmp_path / "net"
+    args = run_local_net.build_parser().parse_args(
+        [
+            "--repo",
+            str(repo),
+            "--build",
+            str(build),
+            "--net-dir",
+            str(net_dir),
+            "--rate",
+            rate,
+        ]
+    )
+
+    with pytest.raises(ValueError, match="finite non-negative"):
+        run_local_net.validate_args(args)
+    assert not net_dir.exists()
+
+
+def test_net_dir_must_not_overlap_protected_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    build = repo / "build"
+    state = tmp_path / "state"
+    build.mkdir(parents=True)
+    state.mkdir()
+
+    for unsafe in (tmp_path, repo, repo / "net", build, state, state / "net"):
+        with pytest.raises(ValueError, match="overlap|ancestor"):
+            run_local_net._validate_net_dir_location(
+                unsafe,
+                repo=repo.resolve(),
+                build=build.resolve(),
+                state_dir=state.resolve(),
+            )
+
+
+def test_owned_net_dir_is_locked_and_safely_recreated(tmp_path: Path) -> None:
+    net_dir = (tmp_path / "net").resolve()
+
+    with run_local_net.NetDirectoryLease.acquire(net_dir):
+        assert (net_dir / run_local_net._MARKER_NAME).is_file()
+        assert (net_dir / run_local_net._LOCK_NAME).is_file()
+        with pytest.raises(ValueError, match="live PID"):
+            run_local_net.NetDirectoryLease.acquire(net_dir)
+
+    old_file = net_dir / "node0" / "old.log"
+    old_file.parent.mkdir()
+    old_file.write_text("old")
+    with run_local_net.NetDirectoryLease.acquire(net_dir):
+        assert not old_file.exists()
+        assert (net_dir / run_local_net._MARKER_NAME).is_file()
+    assert (net_dir / run_local_net._LOCK_NAME).is_file()
+
+
+def test_existing_unmarked_net_dir_is_refused(tmp_path: Path) -> None:
+    net_dir = tmp_path / "unmarked"
+    net_dir.mkdir()
+
+    with pytest.raises(ValueError, match="not owned"):
+        run_local_net.NetDirectoryLease.acquire(net_dir.resolve())
+
+
+@pytest.mark.asyncio
+async def test_run_cmd_terminates_child_when_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.pid = 1234
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+            self._finished = asyncio.Event()
+
+        async def wait(self) -> int:
+            await self._finished.wait()
+            assert self.returncode is not None
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+            self.returncode = -15
+            self._finished.set()
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+            self._finished.set()
+
+    process = FakeProcess()
+
+    async def create_subprocess_exec(*_: object, **kwargs: object) -> FakeProcess:
+        assert kwargs == {"start_new_session": True}
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create_subprocess_exec)
+    monkeypatch.setattr(run_local_net.os, "killpg", lambda pid, sig: process.terminate())
+    task = asyncio.create_task(run_local_net.run_cmd(["fake"], description="fake child"))
+    await asyncio.sleep(0)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert process.terminated
+    assert not process.killed
+
+
+@pytest.mark.asyncio
+async def test_run_checked_propagates_load_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail(*_: object, **__: object) -> int:
+        return 17
+
+    monkeypatch.setattr(run_local_net, "run_cmd", fail)
+    with pytest.raises(RuntimeError, match="message-load chunk 3.*17"):
+        await run_local_net.run_checked(["fake"], description="message-load chunk 3")
