@@ -242,6 +242,26 @@ def collation_other_wait():
     return per_block(f"clamp_min(({elapsed}) - ({real}) - ({externals}), 0)")
 
 
+def first_window_duration(first):
+    """Mean end-to-end seconds per successful collation, by leader-window position."""
+    scope = sel(**JOB, operation="collate", chain=CHAIN, result="ok", clock="elapsed",
+                first=first)
+    return ratio(f"sum(rate(ton_block_processing_duration_seconds_sum{scope}[{RATE}]))",
+                 f"sum(rate(ton_block_processing_duration_seconds_count{scope}[{RATE}]))")
+
+
+def first_window_per_block(metric, first):
+    """Work per successfully collated block, by leader-window position."""
+    made = summed(None, blocks(result="ok", first=first))
+    spent = summed(None, f"rate({metric}{sel(**JOB, chain=CHAIN, first=first)}[{RATE}])")
+    return f"{spent} / ({made} > 0)"
+
+
+def queue_progress(metric):
+    """Out-msg queue messages handled per successfully collated block."""
+    return per_block(summed(None, collation_rate(metric)))
+
+
 def error_share(kind, by=None):
     """Failed attempts over all attempts of one production stage."""
     node = bool(by and "instance" in by)
@@ -509,9 +529,9 @@ VARIABLES = [
 def production_diagnostic_rows(panels):
     """Partition production detail by operator question, with no mixed grab-bag row."""
     specs = (
-        ("Collation diagnostics", 102, (8, 47, 49, 51, 53)),
+        ("Collation diagnostics", 102, (8, 47, 49, 51, 53, 70)),
         ("Validation diagnostics", 108, (56, 48, 50, 52, 54)),
-        ("Block workload & storage", 109, (37, 23, 24, 38)),
+        ("Block workload & storage", 109, (37, 23, 24, 38, 68, 69)),
     )
     by_id = {panel["id"]: panel for panel in panels}
     expected = {panel_id for _, _, ids in specs for panel_id in ids}
@@ -1101,6 +1121,73 @@ ROWS = [
                 "sites have no series. Scopes may be nested and also cover work outside "
                 "collation/validation, so do not add the lines and correlate them with the phase "
                 "panels above."
+            ),
+        ),
+        chain_timeseries(
+            "First slot vs steady state — ${chain:text}",
+            line("first in window: elapsed / collation", first_window_duration("1")),
+            line("steady state: elapsed / collation", first_window_duration("0")),
+            line("first in window: transactions / block",
+                 first_window_per_block("ton_collation_transactions_total", "1")),
+            line("steady state: transactions / block",
+                 first_window_per_block("ton_collation_transactions_total", "0")),
+            scope="every collator in the fleet", unit="s", id=70, h=9,
+            query_scope="job", axis_label="seconds / collation",
+            styles=[series_style("first in window: transactions / block", unit="short",
+                                 axis="right", axis_label="transactions / block", dash=(6, 4)),
+                    series_style("steady state: transactions / block", unit="short",
+                                 axis="right", dash=(6, 4))],
+            description=(
+                "Cost of the leader-window boundary. The first slot of a producer's window "
+                "cannot pipeline over the previous producer's handoff and inherits whatever "
+                "backlog that producer left, so its collations run longer and carry more work. "
+                "Solid lines are mean end-to-end elapsed per successful collation; dashed lines "
+                "(right axis) are transactions per block. Collation paths that cannot know their "
+                "slot report as steady state. Chain-wide across rotating collators; intentionally "
+                "ignores Instance."
+            ),
+        ),
+        chain_timeseries(
+            "Out-msg queue — ${chain:text}",
+            line("cleaned / block", queue_progress("ton_collation_out_queue_cleaned_total")),
+            line("processed / block", queue_progress("ton_collation_out_queue_processed_total")),
+            line("skipped (already handled) / block",
+                 queue_progress("ton_collation_out_queue_skipped_total")),
+            line("queue depth after collation",
+                 f"max(ton_collation_out_queue_size{sel(**JOB, chain=CHAIN)})"),
+            scope="every collator in the fleet", unit="short", id=68, h=9,
+            query_scope="job", axis_label="messages / block",
+            styles=[series_style("queue depth after collation", axis="right",
+                                 axis_label="queue depth", color="red")],
+            description=(
+                "Out-msg queue backlog and drainage. Cleaned counts delivered messages the "
+                "cleanup pass removed; processed and skipped count inbound neighbor messages "
+                "consumed or recognized as already handled — skipped is not a cleanup leftover "
+                "tally. Per-block rates cover successful final attempts only. Queue depth (right "
+                "axis) is each collator's post-collation snapshot shown as the maximum across "
+                "reporters; a node that has not collated recently holds a stale snapshot. A depth "
+                "that grows while cleaned stays flat means production outpaces delivery."
+            ),
+        ),
+        chain_timeseries(
+            "Storage-stat cache — ${chain:text}",
+            line("{{outcome}} lookups / block",
+                 share_of_block(summed("outcome", collation_rate(
+                     "ton_collation_storage_cache_lookups_total")))),
+            line("{{outcome}} cells / block",
+                 share_of_block(summed("outcome", collation_rate(
+                     "ton_collation_storage_cache_cells_total")))),
+            scope="every collator in the fleet", unit="short", id=69, h=9,
+            query_scope="job", axis_label="lookups / block",
+            styles=[series_style(f"{outcome} cells / block", axis="right",
+                                 axis_label="cells / block", dash=(6, 4))
+                    for outcome in ("hit", "miss", "small")],
+            description=(
+                "Storage-stat cache effectiveness during collation: lookups (solid) and the "
+                "cells they covered (dashed, right axis) per successfully collated block, split "
+                "by hit, miss, and small — accounts below the caching threshold. Sustained misses "
+                "alongside a large final-storage-stats phase in the pipeline panel point at cache "
+                "sizing. Successful final attempts only; chain-wide across rotating collators."
             ),
         ),
     ]),

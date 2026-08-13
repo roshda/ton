@@ -4886,6 +4886,195 @@
           "pluginVersion": "12.0.0",
           "transparent": false,
           "description": "\u25be Retained exact maximum for every outer collation phase, split by success/error and real/CPU clock, then collapsed across nodes by Node aggregation. Failed includes discarded internal retries. Worst is the default and the hidden row names the collator. This is the causal companion to the total retained maximum, but each phase maximum may come from a different attempt and must not be read as a decomposition of that worst total event. Error phases are best-effort when a timer scope was still active at reporting. A large real-but-not-CPU phase suggests blocking, while both rising suggests computation. The outer phases are additive per attempt; nested transaction and preliminary-storage timers remain excluded. Hover attribution: the tooltip lists \"series \u21d2 node\" rows (hidden from the chart) naming, per series, the node that dominated the visible range \u2014 its maximum over the whole range, or its minimum where low is the bad direction. That is deliberately one stable owner for the range rather than a name flickering sample by sample, so under a median or p95 node aggregation the plotted value is that aggregate while the name stays the range-dominant node."
+        },
+        {
+          "id": 70,
+          "type": "timeseries",
+          "title": "First slot vs steady state \u2014 ${chain:text}",
+          "gridPos": {
+            "x": 12,
+            "y": 59,
+            "w": 12,
+            "h": 9
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 6,
+                "showPoints": "never",
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "barAlignment": 0,
+                "pointSize": 5,
+                "gradientMode": "none",
+                "spanNulls": false,
+                "insertNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "axisPlacement": "auto",
+                "axisLabel": "seconds / collation",
+                "axisColorMode": "text",
+                "axisBorderShow": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "axisCenteredZero": false,
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "first in window: transactions / block"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.axisLabel",
+                    "value": "transactions / block"
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [
+                        6,
+                        4
+                      ],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "steady state: transactions / block"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "short"
+                  },
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [
+                        6,
+                        4
+                      ],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "(sum(rate(ton_block_processing_duration_seconds_sum{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=\"elapsed\",first=\"1\"}[$__rate_interval]))) / (sum(rate(ton_block_processing_duration_seconds_count{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=\"elapsed\",first=\"1\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "first in window: elapsed / collation"
+            },
+            {
+              "refId": "B",
+              "expr": "(sum(rate(ton_block_processing_duration_seconds_sum{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=\"elapsed\",first=\"0\"}[$__rate_interval]))) / (sum(rate(ton_block_processing_duration_seconds_count{job=~\"$job\",operation=\"collate\",chain=~\"${chain:raw}\",result=\"ok\",clock=\"elapsed\",first=\"0\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "steady state: elapsed / collation"
+            },
+            {
+              "refId": "C",
+              "expr": "sum(rate(ton_collation_transactions_total{job=~\"$job\",chain=~\"${chain:raw}\",first=\"1\"}[$__rate_interval])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\",first=\"1\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "first in window: transactions / block"
+            },
+            {
+              "refId": "D",
+              "expr": "sum(rate(ton_collation_transactions_total{job=~\"$job\",chain=~\"${chain:raw}\",first=\"0\"}[$__rate_interval])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\",first=\"0\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "steady state: transactions / block"
+            }
+          ],
+          "pluginVersion": "12.0.0",
+          "transparent": false,
+          "description": "Cost of the leader-window boundary. The first slot of a producer's window cannot pipeline over the previous producer's handoff and inherits whatever backlog that producer left, so its collations run longer and carry more work. Solid lines are mean end-to-end elapsed per successful collation; dashed lines (right axis) are transactions per block. Collation paths that cannot know their slot report as steady state. Chain-wide across rotating collators; intentionally ignores Instance."
         }
       ],
       "title": "Collation diagnostics",
@@ -6634,6 +6823,349 @@
           "pluginVersion": "12.0.0",
           "transparent": false,
           "description": "\u25be Per-node TD_PERF_COUNTER elapsed load, collapsed with Node aggregation, for consensus-signature and low-level block, state, cell, CellDB, RocksDB commit, and file-sync operations relevant to production stalls. One unit means one scope-equivalent continuously elapsed on a node; blocking and descheduling count, so this is not OS CPU load. Up to 17 registered matching operations are shown without top-k truncation; untouched sites have no series. Scopes may be nested and also cover work outside collation/validation, so do not add the lines and correlate them with the phase panels above. Hover attribution: the tooltip lists \"operation \u21d2 node\" rows (hidden from the chart) naming, per operation, the node that dominated the visible range \u2014 its maximum over the whole range, or its minimum where low is the bad direction. That is deliberately one stable owner for the range rather than a name flickering sample by sample, so under a median or p95 node aggregation the plotted value is that aggregate while the name stays the range-dominant node."
+        },
+        {
+          "id": 68,
+          "type": "timeseries",
+          "title": "Out-msg queue \u2014 ${chain:text}",
+          "gridPos": {
+            "x": 0,
+            "y": 71,
+            "w": 12,
+            "h": 9
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 6,
+                "showPoints": "never",
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "barAlignment": 0,
+                "pointSize": 5,
+                "gradientMode": "none",
+                "spanNulls": false,
+                "insertNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "axisPlacement": "auto",
+                "axisLabel": "messages / block",
+                "axisColorMode": "text",
+                "axisBorderShow": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "axisCenteredZero": false,
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "queue depth after collation"
+                },
+                "properties": [
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.axisLabel",
+                    "value": "queue depth"
+                  },
+                  {
+                    "id": "color",
+                    "value": {
+                      "fixedColor": "red",
+                      "mode": "fixed"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(ton_collation_out_queue_cleaned_total{job=~\"$job\",chain=~\"${chain:raw}\"}[$__rate_interval])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "cleaned / block"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(rate(ton_collation_out_queue_processed_total{job=~\"$job\",chain=~\"${chain:raw}\"}[$__rate_interval])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "processed / block"
+            },
+            {
+              "refId": "C",
+              "expr": "sum(rate(ton_collation_out_queue_skipped_total{job=~\"$job\",chain=~\"${chain:raw}\"}[$__rate_interval])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "skipped (already handled) / block"
+            },
+            {
+              "refId": "D",
+              "expr": "max(ton_collation_out_queue_size{job=~\"$job\",chain=~\"${chain:raw}\"})",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "queue depth after collation"
+            }
+          ],
+          "pluginVersion": "12.0.0",
+          "transparent": false,
+          "description": "Out-msg queue backlog and drainage. Cleaned counts delivered messages the cleanup pass removed; processed and skipped count inbound neighbor messages consumed or recognized as already handled \u2014 skipped is not a cleanup leftover tally. Per-block rates cover successful final attempts only. Queue depth (right axis) is each collator's post-collation snapshot shown as the maximum across reporters; a node that has not collated recently holds a stale snapshot. A depth that grows while cleaned stays flat means production outpaces delivery."
+        },
+        {
+          "id": 69,
+          "type": "timeseries",
+          "title": "Storage-stat cache \u2014 ${chain:text}",
+          "gridPos": {
+            "x": 12,
+            "y": 71,
+            "w": 12,
+            "h": 9
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 6,
+                "showPoints": "never",
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "barAlignment": 0,
+                "pointSize": 5,
+                "gradientMode": "none",
+                "spanNulls": false,
+                "insertNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "axisPlacement": "auto",
+                "axisLabel": "lookups / block",
+                "axisColorMode": "text",
+                "axisBorderShow": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "axisCenteredZero": false,
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "min": 0
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "hit cells / block"
+                },
+                "properties": [
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.axisLabel",
+                    "value": "cells / block"
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [
+                        6,
+                        4
+                      ],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "miss cells / block"
+                },
+                "properties": [
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.axisLabel",
+                    "value": "cells / block"
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [
+                        6,
+                        4
+                      ],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "small cells / block"
+                },
+                "properties": [
+                  {
+                    "id": "custom.axisPlacement",
+                    "value": "right"
+                  },
+                  {
+                    "id": "custom.axisLabel",
+                    "value": "cells / block"
+                  },
+                  {
+                    "id": "custom.lineStyle",
+                    "value": {
+                      "dash": [
+                        6,
+                        4
+                      ],
+                      "fill": "dash"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (outcome) (rate(ton_collation_storage_cache_lookups_total{job=~\"$job\",chain=~\"${chain:raw}\"}[$__rate_interval])) / scalar(clamp_min(sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])), 1e-9)) and on () (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "{{outcome}} lookups / block"
+            },
+            {
+              "refId": "B",
+              "expr": "sum by (outcome) (rate(ton_collation_storage_cache_cells_total{job=~\"$job\",chain=~\"${chain:raw}\"}[$__rate_interval])) / scalar(clamp_min(sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])), 1e-9)) and on () (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=~\"${chain:raw}\",result=\"ok\"}[$__rate_interval])) > 0)",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "{{outcome}} cells / block"
+            }
+          ],
+          "pluginVersion": "12.0.0",
+          "transparent": false,
+          "description": "Storage-stat cache effectiveness during collation: lookups (solid) and the cells they covered (dashed, right axis) per successfully collated block, split by hit, miss, and small \u2014 accounts below the caching threshold. Sustained misses alongside a large final-storage-stats phase in the pipeline panel point at cache sizing. Successful final attempts only; chain-wide across rotating collators."
         }
       ],
       "title": "Block workload & storage",

@@ -44,9 +44,9 @@ BLOCKCHAIN_DIAGNOSTIC_ROWS = (
     (110, "Mempool diagnostics"),
 )
 BLOCKCHAIN_DIAGNOSTIC_PANELS = {
-    102: [8, 47, 49, 51, 53],
+    102: [8, 47, 49, 51, 53, 70],
     108: [56, 48, 50, 52, 54],
-    109: [37, 23, 24, 38],
+    109: [37, 23, 24, 38, 68, 69],
     106: [43, 41, 55, 42],
     105: [39, 40],
     103: [25, 26, 29, 10, 11],
@@ -100,7 +100,7 @@ class DashboardGenerationTest(unittest.TestCase):
             if row_id == 107:
                 continue
             with self.subTest(row=row_id):
-                limit = 6 if row_id == 104 else 5
+                limit = 6 if row_id in (102, 104, 109) else 5
                 self.assertLessEqual(len(item["panels"]), limit)
         for row_id, panel_ids in BLOCKCHAIN_DIAGNOSTIC_PANELS.items():
             with self.subTest(row=row_id):
