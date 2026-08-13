@@ -6654,6 +6654,7 @@ void Collator::finalize_stats() {
     block_candidate->collated_at_monotonic = td::Timestamp::now().at();
   }
   stats_.attempt = params_.attempt_idx;
+  stats_.first_in_window = params_.first_in_window;
   stats_.is_validator = params_.collator_node_id.is_zero();
   stats_.self = stats_.is_validator ? PublicKey(pubkeys::Ed25519(params_.creator)).compute_short_id()
                                     : params_.collator_node_id.pubkey_hash();

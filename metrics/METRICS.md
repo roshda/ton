@@ -470,18 +470,24 @@ chain truth.
 
 | metric | type | labels | meaning |
 |---|---|---|---|
-| `ton_collated_blocks_total` | counter | `chain=master\|shard`, `result=ok\|error` | Block collations attempted by this node, by outcome. Process-lifetime: resets to 0 on restart. All four cells are always emitted; on a node that does not collate they stay 0. |
-| `ton_validated_blocks_total` | counter | same | Block validations (candidate checks) by this node, same semantics; on a node that does not validate the cells stay 0. |
-| `ton_block_processing_seconds_total` | counter | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `phase`, `clock=elapsed\|real\|cpu` | Seconds accumulated in existing per-block timing statistics. `phase="total",clock="elapsed"` is end-to-end time; `real` and `cpu` expose instrumented work phases. Process-lifetime, reset on restart. |
-| `ton_block_processing_duration_seconds` | histogram | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `clock=elapsed\|real\|cpu` | One whole-operation observation per attempt. `elapsed` is end-to-end wall time, `real` is attributed wall time and `cpu` is process CPU consumed. The fixed label set deliberately omits phase so event p50/p95/p99 remain affordable. |
+| `ton_collated_blocks_total` | counter | `chain=master\|shard`, `result=ok\|error`, `first=0\|1` | Block collations attempted by this node, by outcome and window slot. Process-lifetime: resets to 0 on restart. All eight cells are always emitted; on a node that does not collate they stay 0. |
+| `ton_validated_blocks_total` | counter | `chain`, `result` | Block validations (candidate checks) by this node, same semantics; on a node that does not validate the cells stay 0. Validation has no window slot, so it carries no `first`. |
+| `ton_block_processing_seconds_total` | counter | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `phase`, `clock=elapsed\|real\|cpu` | Seconds accumulated in existing per-block timing statistics. `phase="total",clock="elapsed"` is end-to-end time; `real` and `cpu` expose instrumented work phases. Process-lifetime, reset on restart. Deliberately not split by `first`: doubling every phase cell is not worth it. |
+| `ton_block_processing_duration_seconds` | histogram | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `clock=elapsed\|real\|cpu`, plus `first=0\|1` on `operation="collate"` only | One whole-operation observation per attempt. `elapsed` is end-to-end wall time, `real` is attributed wall time and `cpu` is process CPU consumed. The fixed label set deliberately omits phase so event p50/p95/p99 remain affordable. Aggregate over `first` (`sum by (le)`) for the whole-node distribution; a bare selector now returns both window-slot series. |
 | `ton_block_processing_duration_recent_max_seconds` | gauge | same | Exact maximum whole-operation observation retained by each exporter for roughly 10–20 minutes. Two alternating ten-minute generations avoid scrape-side mutation; the value expires at a generation boundary and therefore falls in a cliff. |
 | `ton_block_processing_phase_recent_max_seconds` | gauge | `operation`, `chain`, `result`, `phase`, `clock=real\|cpu` | Exact retained maximum for each instrumented work phase, with the same roughly 10–20 minute semantics. This is the phase attribution companion to the bounded-cardinality total histogram. |
 | `ton_collation_ext_messages_total` | counter | `chain=master\|shard`, `result=ok\|error`, `outcome=filtered\|skipped_backpressure\|included\|rejected` | External messages dequeued by collation attempts. Outcomes partition the messages considered by each attempt; discarded automatic retries use `result="error"`. `included` means execution succeeded in that attempt, not that the message was applied on-chain; use `result="ok"` for completed candidates. Per-collator events: exactly one node emits per attempt, so `sum()` over the fleet is the chain-wide rate. |
-| `ton_collation_transactions_total` | counter | `chain=master\|shard` | Transactions in successfully collated candidates. |
+| `ton_collation_transactions_total` | counter | `chain=master\|shard`, `first=0\|1` | Transactions in successfully collated candidates. |
 | `ton_collation_gas_total` | counter | same | Gas used by successfully collated candidates. |
 | `ton_collation_block_bytes_total` | counter | same | Serialized bytes in successfully collated candidates. |
 | `ton_collation_collated_data_bytes_total` | counter | same | Collated-data bytes in successfully collated candidates. |
 | `ton_collation_ext_messages_offered_total` | counter | same | External messages offered to successful final collation attempts. |
+| `ton_collation_out_queue_size` | gauge | `chain=master\|shard` | Outbound message queue depth left behind by the most recent successful collation on this chain (last write wins, so on a multi-shard collator it is whichever shard finished last). Emitted from boot as 0. Merging two exporters keeps the larger depth, never the sum. |
+| `ton_collation_out_queue_cleaned_total` | counter | same | Already-delivered messages dequeued by the collator's out-queue cleanup pass. Cleanup is budgeted: it stops on block-full or its own timeout, so this is cleanup progress, not queue drain demand. |
+| `ton_collation_out_queue_processed_total` | counter | same | Inbound internal messages imported from neighbor out-queues during collation, summed over the block's non-disabled neighbors. |
+| `ton_collation_out_queue_skipped_total` | counter | same | Inbound internal messages this collation looked at and skipped because our `processed_upto` says we handled them before. Same neighbor accounting as `_processed_total`; it is *not* a cleanup-pass tally (see below). |
+| `ton_collation_storage_cache_lookups_total` | counter | `chain=master\|shard`, `outcome=hit\|miss\|small` | Account storage-dict lookups against the shared storage-stat cache during collation. `hit` reused a cached dict root; `miss` had at least `StorageStatCache::MIN_ACCOUNT_CELLS` cells and had to recompute; `small` was below that threshold and is never cached. |
+| `ton_collation_storage_cache_cells_total` | counter | same | Account cells behind those lookups (`account.storage_used.cells` at the same call site), so `hit`'s share of cells is the work the cache actually saved. |
 | `ton_collation_want_split_total` | counter | `chain=master\|shard` | Successful final collation attempts whose resulting block set `want_split`. This is the decision from weighted overload history, not necessarily a condition caused by the current block. |
 | `ton_collation_overload_total` | counter | `chain`, `reason=block_limits\|out_msg_queue\|long_collation\|dispatch_queue\|unknown` | Successful final collation attempts whose current block contributed an overload-history bit, by its selected cause. No increment for a block with no current contribution. |
 | `ton_applied_ext_messages_total` | counter | `chain=master\|shard` | Inbound external-message records observed in blocks applied by this node, including catch-up replay. This is the on-chain stage, independent of whether this node produced the candidate. A process-local recent-block cache suppresses duplicate counting; duplicate requests still repeat the idempotent pool cleanup. A fleet sum counts the same chain traffic once per reporter. Reconcile synchronized reporters with a median, never a sum; even then, a brief post-catch-up burst can remain in the rate window, so this is a replicated observation rather than an objective chain counter. |
@@ -523,8 +529,37 @@ External outcomes and timing both include discarded intermediate retry attempts.
 chain/result/outcome cells and both applied-message cells are emitted from boot, including zeros.
 
 The five collation-work families count only successful final attempts. Sum them across collators and
-divide by `rate(ton_collated_blocks_total{result="ok"})` for per-block values. Both chain cells in each
-family are emitted from boot.
+divide by `rate(ton_collated_blocks_total{result="ok"})` for per-block values. All four chain/window-slot
+cells in each family are emitted from boot.
+
+`first="1"` marks the first slot of the producer's leader window. That block cannot be pipelined
+behind our own previous collation and it absorbs whatever the previous producer left behind, so its
+duration and workload differ systematically from steady state; keeping the two populations apart is
+the point of the label. It is set where the window is known — `produce_window` compares the slot with
+the window's start slot — and it covers both self-collation and collation delegated to a collator
+node, because both drive the same loop. **Any collation that reaches the exporter through a path with
+no leader window reports `first="0"`**: hardfork collation, `manager-disk`, and any future
+non-simplex/legacy protocol path. On such a node every collation lands in the `first="0"` series, so
+read the split only on simplex validators/collators. Internal retries of one slot repeat the flag, so
+a failed first-in-window attempt and its retry both count under `first="1"`. The label is scoped to
+the collated-block counter, the five workload counters, and the collation half of the whole-operation
+duration histogram and its recent-max twin; per-phase families keep the unsplit label set.
+
+The out-queue and storage-cache families count only successful final attempts, like the workload
+counters, so a discarded retry never double-counts them. `ton_collation_out_queue_skipped_total`
+deliberately does not mean "cleanup looked at it and kept it": the cleanup pass has no such tally —
+it deletes delivered messages and stops at the first undelivered one per neighbor — so the only honest
+skip counter in collation is the inbound-import one, which pairs exactly with
+`ton_collation_out_queue_processed_total`. Watch `_cleaned` against `ton_collation_out_queue_size`:
+a growing depth while cleanup keeps removing messages means neighbors are not consuming, and a
+growing depth with cleanup near zero means our own emission dominates. `ton_collation_overload_total{reason="out_msg_queue"}`
+marks the point where the depth forced a split decision.
+
+Storage-cache effectiveness is `hit / (hit + miss)` on either family; the `cells` variant weights each
+lookup by account size and is the one that tracks saved work. `small` lookups are not cache failures —
+those accounts are below the caching threshold and would not benefit — so exclude them from the ratio.
+Both families are collation-only; `ValidationStats` carries the identical counters if the validation
+side is ever wanted.
 
 ### Consensus round
 

@@ -838,7 +838,8 @@ TEST(Metrics, ChainSnapshotRendersEachFamily) {
       .masterchain_block_age_seconds = 2.5,
       .shardclient_seqno = 3,
       .active_shards = 14,
-      .collated_blocks = {.master = {.ok = 4, .error = 5}, .shard = {.ok = 6, .error = 7}},
+      .collated_blocks = {.later = {.master = {.ok = 4, .error = 5}, .shard = {.ok = 6, .error = 7}},
+                          .first = {.master = {.ok = 14, .error = 15}, .shard = {.ok = 16, .error = 17}}},
       .validated_blocks = {.master = {.ok = 8, .error = 9}, .shard = {.ok = 10, .error = 11}},
       .validator_groups = ChainSnapshot::Groups{.master = 12, .shard = 13},
   };
@@ -852,10 +853,14 @@ TEST(Metrics, ChainSnapshotRendersEachFamily) {
       "# TYPE active_shards gauge\n"
       "active_shards 14.000000\n"
       "# TYPE collated_blocks counter\n"
-      "collated_blocks_total{chain=\"master\",result=\"ok\"} 4.000000\n"
-      "collated_blocks_total{chain=\"master\",result=\"error\"} 5.000000\n"
-      "collated_blocks_total{chain=\"shard\",result=\"ok\"} 6.000000\n"
-      "collated_blocks_total{chain=\"shard\",result=\"error\"} 7.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"master\",result=\"ok\"} 4.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"master\",result=\"error\"} 5.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"shard\",result=\"ok\"} 6.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"shard\",result=\"error\"} 7.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"master\",result=\"ok\"} 14.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"master\",result=\"error\"} 15.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"shard\",result=\"ok\"} 16.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"shard\",result=\"error\"} 17.000000\n"
       "# TYPE validated_blocks counter\n"
       "validated_blocks_total{chain=\"master\",result=\"ok\"} 8.000000\n"
       "validated_blocks_total{chain=\"master\",result=\"error\"} 9.000000\n"
@@ -874,10 +879,14 @@ TEST(Metrics, ChainSnapshotDefaultOmitsOptionalSamples) {
       "# TYPE shardclient_seqno gauge\n"
       "# TYPE active_shards gauge\n"
       "# TYPE collated_blocks counter\n"
-      "collated_blocks_total{chain=\"master\",result=\"ok\"} 0.000000\n"
-      "collated_blocks_total{chain=\"master\",result=\"error\"} 0.000000\n"
-      "collated_blocks_total{chain=\"shard\",result=\"ok\"} 0.000000\n"
-      "collated_blocks_total{chain=\"shard\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"master\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"master\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"shard\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"shard\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"master\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"master\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"shard\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"shard\",result=\"error\"} 0.000000\n"
       "# TYPE validated_blocks counter\n"
       "validated_blocks_total{chain=\"master\",result=\"ok\"} 0.000000\n"
       "validated_blocks_total{chain=\"master\",result=\"error\"} 0.000000\n"
@@ -906,10 +915,14 @@ TEST(Metrics, ChainSnapshotDistinguishesAbsentFromZero) {
       "# TYPE active_shards gauge\n"
       "active_shards 0.000000\n"
       "# TYPE collated_blocks counter\n"
-      "collated_blocks_total{chain=\"master\",result=\"ok\"} 0.000000\n"
-      "collated_blocks_total{chain=\"master\",result=\"error\"} 0.000000\n"
-      "collated_blocks_total{chain=\"shard\",result=\"ok\"} 0.000000\n"
-      "collated_blocks_total{chain=\"shard\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"master\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"master\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"shard\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"0\",chain=\"shard\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"master\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"master\",result=\"error\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"shard\",result=\"ok\"} 0.000000\n"
+      "collated_blocks_total{first=\"1\",chain=\"shard\",result=\"error\"} 0.000000\n"
       "# TYPE validated_blocks counter\n"
       "validated_blocks_total{chain=\"master\",result=\"ok\"} 0.000000\n"
       "validated_blocks_total{chain=\"master\",result=\"error\"} 0.000000\n"
@@ -923,14 +936,18 @@ TEST(Metrics, ChainSnapshotDistinguishesAbsentFromZero) {
 
 TEST(Metrics, BlockProcessingMetricsRenderAndClamp) {
   BlockProcessingMetrics metrics;
-  metrics.add_collation(BlockChain::master, BlockResult::ok, -1.0, {.real = 2.0, .cpu = -3.0}, -4.0);
+  metrics.add_collation(BlockChain::master, BlockResult::ok, FirstInWindow::no, -1.0, {.real = 2.0, .cpu = -3.0}, -4.0);
   metrics.add_collation_phase(BlockChain::master, BlockResult::ok, CollationPhase::preinit, {.real = 5.0, .cpu = -6.0});
   metrics.add_validation(BlockChain::shard, BlockResult::error, 7.0, {.real = 8.0, .cpu = 9.0}, 10.0);
   metrics.add_validation_phase(BlockChain::shard, BlockResult::error, ValidationPhase::check_new_state,
                                {.real = -11.0, .cpu = 12.0});
   metrics.add_collation_external(BlockChain::master, BlockResult::ok, CollationExternalOutcome::included, 13);
   metrics.add_collation_external(BlockChain::shard, BlockResult::error, CollationExternalOutcome::rejected, 17);
-  metrics.add_collation_work(BlockChain::shard, {.gas = 21});
+  metrics.add_collation_work(BlockChain::shard, FirstInWindow::no, {.gas = 21});
+  metrics.add_collation_work(BlockChain::master, FirstInWindow::yes, {.transactions = 3});
+  metrics.add_collation_out_queue(BlockChain::shard, {.size = 4096, .cleaned = 12, .processed = 34, .skipped = 5});
+  metrics.add_collation_storage_cache(BlockChain::shard, StorageCacheOutcome::hit, 7, 700);
+  metrics.add_collation_storage_cache(BlockChain::master, StorageCacheOutcome::small, 1, 2);
   metrics.add_want_split(BlockChain::master);
   metrics.add_overload(BlockChain::master, 1);
   metrics.add_overload(BlockChain::master, 2);
@@ -984,20 +1001,56 @@ TEST(Metrics, BlockProcessingMetricsRenderAndClamp) {
       "collation_ext_messages_total{chain=\"shard\",result=\"error\",outcome=\"included\"} 0.000000\n"
       "collation_ext_messages_total{chain=\"shard\",result=\"error\",outcome=\"rejected\"} 17.000000\n"
       "# TYPE collation_transactions counter\n"
-      "collation_transactions_total{chain=\"master\"} 0.000000\n"
-      "collation_transactions_total{chain=\"shard\"} 0.000000\n"
+      "collation_transactions_total{chain=\"master\",first=\"0\"} 0.000000\n"
+      "collation_transactions_total{chain=\"master\",first=\"1\"} 3.000000\n"
+      "collation_transactions_total{chain=\"shard\",first=\"0\"} 0.000000\n"
+      "collation_transactions_total{chain=\"shard\",first=\"1\"} 0.000000\n"
       "# TYPE collation_gas counter\n"
-      "collation_gas_total{chain=\"master\"} 0.000000\n"
-      "collation_gas_total{chain=\"shard\"} 21.000000\n"
+      "collation_gas_total{chain=\"master\",first=\"0\"} 0.000000\n"
+      "collation_gas_total{chain=\"master\",first=\"1\"} 0.000000\n"
+      "collation_gas_total{chain=\"shard\",first=\"0\"} 21.000000\n"
+      "collation_gas_total{chain=\"shard\",first=\"1\"} 0.000000\n"
       "# TYPE collation_block_bytes counter\n"
-      "collation_block_bytes_total{chain=\"master\"} 0.000000\n"
-      "collation_block_bytes_total{chain=\"shard\"} 0.000000\n"
+      "collation_block_bytes_total{chain=\"master\",first=\"0\"} 0.000000\n"
+      "collation_block_bytes_total{chain=\"master\",first=\"1\"} 0.000000\n"
+      "collation_block_bytes_total{chain=\"shard\",first=\"0\"} 0.000000\n"
+      "collation_block_bytes_total{chain=\"shard\",first=\"1\"} 0.000000\n"
       "# TYPE collation_collated_data_bytes counter\n"
-      "collation_collated_data_bytes_total{chain=\"master\"} 0.000000\n"
-      "collation_collated_data_bytes_total{chain=\"shard\"} 0.000000\n"
+      "collation_collated_data_bytes_total{chain=\"master\",first=\"0\"} 0.000000\n"
+      "collation_collated_data_bytes_total{chain=\"master\",first=\"1\"} 0.000000\n"
+      "collation_collated_data_bytes_total{chain=\"shard\",first=\"0\"} 0.000000\n"
+      "collation_collated_data_bytes_total{chain=\"shard\",first=\"1\"} 0.000000\n"
       "# TYPE collation_ext_messages_offered counter\n"
-      "collation_ext_messages_offered_total{chain=\"master\"} 0.000000\n"
-      "collation_ext_messages_offered_total{chain=\"shard\"} 0.000000\n"
+      "collation_ext_messages_offered_total{chain=\"master\",first=\"0\"} 0.000000\n"
+      "collation_ext_messages_offered_total{chain=\"master\",first=\"1\"} 0.000000\n"
+      "collation_ext_messages_offered_total{chain=\"shard\",first=\"0\"} 0.000000\n"
+      "collation_ext_messages_offered_total{chain=\"shard\",first=\"1\"} 0.000000\n"
+      "# TYPE collation_out_queue_size gauge\n"
+      "collation_out_queue_size{chain=\"master\"} 0.000000\n"
+      "collation_out_queue_size{chain=\"shard\"} 4096.000000\n"
+      "# TYPE collation_out_queue_cleaned counter\n"
+      "collation_out_queue_cleaned_total{chain=\"master\"} 0.000000\n"
+      "collation_out_queue_cleaned_total{chain=\"shard\"} 12.000000\n"
+      "# TYPE collation_out_queue_processed counter\n"
+      "collation_out_queue_processed_total{chain=\"master\"} 0.000000\n"
+      "collation_out_queue_processed_total{chain=\"shard\"} 34.000000\n"
+      "# TYPE collation_out_queue_skipped counter\n"
+      "collation_out_queue_skipped_total{chain=\"master\"} 0.000000\n"
+      "collation_out_queue_skipped_total{chain=\"shard\"} 5.000000\n"
+      "# TYPE collation_storage_cache_lookups counter\n"
+      "collation_storage_cache_lookups_total{chain=\"master\",outcome=\"hit\"} 0.000000\n"
+      "collation_storage_cache_lookups_total{chain=\"master\",outcome=\"miss\"} 0.000000\n"
+      "collation_storage_cache_lookups_total{chain=\"master\",outcome=\"small\"} 1.000000\n"
+      "collation_storage_cache_lookups_total{chain=\"shard\",outcome=\"hit\"} 7.000000\n"
+      "collation_storage_cache_lookups_total{chain=\"shard\",outcome=\"miss\"} 0.000000\n"
+      "collation_storage_cache_lookups_total{chain=\"shard\",outcome=\"small\"} 0.000000\n"
+      "# TYPE collation_storage_cache_cells counter\n"
+      "collation_storage_cache_cells_total{chain=\"master\",outcome=\"hit\"} 0.000000\n"
+      "collation_storage_cache_cells_total{chain=\"master\",outcome=\"miss\"} 0.000000\n"
+      "collation_storage_cache_cells_total{chain=\"master\",outcome=\"small\"} 2.000000\n"
+      "collation_storage_cache_cells_total{chain=\"shard\",outcome=\"hit\"} 700.000000\n"
+      "collation_storage_cache_cells_total{chain=\"shard\",outcome=\"miss\"} 0.000000\n"
+      "collation_storage_cache_cells_total{chain=\"shard\",outcome=\"small\"} 0.000000\n"
       "# TYPE collation_want_split counter\n"
       "collation_want_split_total{chain=\"master\"} 1.000000\n"
       "collation_want_split_total{chain=\"shard\"} 0.000000\n"
@@ -1060,7 +1113,7 @@ TEST(Metrics, BlockProcessingMetricsRenderEveryPhase) {
   };
 
   BlockProcessingMetrics metrics;
-  metrics.add_collation(BlockChain::master, BlockResult::ok, 1.0, {.real = 1.0, .cpu = 1.0}, 1.0);
+  metrics.add_collation(BlockChain::master, BlockResult::ok, FirstInWindow::no, 1.0, {.real = 1.0, .cpu = 1.0}, 1.0);
   for (size_t i = 0; i < collation_phases.size(); ++i) {
     metrics.add_collation_phase(BlockChain::master, BlockResult::ok, static_cast<CollationPhase>(i),
                                 {.real = 1.0, .cpu = 1.0});
@@ -1089,42 +1142,48 @@ TEST(Metrics, BlockProcessingMetricsRenderEveryPhase) {
 
 TEST(Metrics, BlockProcessingDurationHistogramMergesAndBoundsCardinality) {
   BlockProcessingMetrics total, delta;
-  total.add_collation(BlockChain::master, BlockResult::ok, 0.003, {.real = 0.02, .cpu = 0.001}, 0.0);
+  total.add_collation(BlockChain::master, BlockResult::ok, FirstInWindow::no, 0.003, {.real = 0.02, .cpu = 0.001}, 0.0);
   // Detailed phases remain cumulative counters and must not add distribution observations.
   total.add_collation_phase(BlockChain::master, BlockResult::ok, CollationPhase::preinit, {.real = 0.01, .cpu = 0.005});
-  delta.add_collation(BlockChain::master, BlockResult::ok, 0.7, {.real = 1.2, .cpu = 0.4}, 0.0);
+  delta.add_collation(BlockChain::master, BlockResult::ok, FirstInWindow::no, 0.7, {.real = 1.2, .cpu = 0.4}, 0.0);
   delta.add_validation(BlockChain::shard, BlockResult::error, 130.0, {.real = 60.0, .cpu = -1.0}, 130.0);
   total += delta;
 
   auto out = render(total, "");
   ASSERT_EQ(1u, count_of(out, "# TYPE block_processing_duration_seconds histogram\n"));
-  // Fixed cardinality: operation * chain * result * clock = 2 * 2 * 2 * 3 cells. There is no
-  // phase axis on this family, so adding new detailed timers does not multiply histogram series.
-  ASSERT_EQ(24u, count_of(out, "block_processing_duration_seconds_count{"));
-  ASSERT_EQ(24u * 17u, count_of(out, "block_processing_duration_seconds_bucket{"));
+  // Fixed cardinality: collation is chain * result * first * clock = 2 * 2 * 2 * 3 cells and
+  // validation is chain * result * clock = 2 * 2 * 3. There is no phase axis on this family, so
+  // adding new detailed timers does not multiply histogram series.
+  ASSERT_EQ(36u, count_of(out, "block_processing_duration_seconds_count{"));
+  ASSERT_EQ(36u * 17u, count_of(out, "block_processing_duration_seconds_bucket{"));
+  ASSERT_EQ(24u, count_of(out, "block_processing_duration_seconds_count{operation=\"collate\""));
+  ASSERT_EQ(12u, count_of(out, "block_processing_duration_seconds_count{operation=\"validate\""));
 
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "clock=\"elapsed\"} 2.000000"));
+                       "first=\"0\",clock=\"elapsed\"} 2.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "block_processing_duration_seconds_count{operation=\"collate\",chain=\"master\",result=\"ok\","
+                       "first=\"1\",clock=\"elapsed\"} 0.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "clock=\"elapsed\"} 0.703000"));
+                       "first=\"0\",clock=\"elapsed\"} 0.703000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_bucket{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "clock=\"elapsed\",le=\"0.005\"} 1.000000"));
+                       "first=\"0\",clock=\"elapsed\",le=\"0.005\"} 1.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_bucket{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "clock=\"elapsed\",le=\"1\"} 2.000000"));
+                       "first=\"0\",clock=\"elapsed\",le=\"1\"} 2.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "clock=\"real\"} 1.220000"));
+                       "first=\"0\",clock=\"real\"} 1.220000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "clock=\"cpu\"} 0.401000"));
+                       "first=\"0\",clock=\"cpu\"} 0.401000"));
   ASSERT_TRUE(
       has_line(out,
                "block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"master\",result=\"ok\","
-               "clock=\"elapsed\"} 0.700000"));
+               "first=\"0\",clock=\"elapsed\"} 0.700000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_phase_recent_max_seconds{operation=\"collate\",chain=\"master\",result=\"ok\","
                        "phase=\"preinit\",clock=\"real\"} 0.010000"));
@@ -1150,19 +1209,20 @@ TEST(Metrics, BlockProcessingDurationHistogramMergesAndBoundsCardinality) {
 
 TEST(Metrics, BlockProcessingDropsNonFiniteTimerSamplesIndependently) {
   BlockProcessingMetrics metrics;
-  metrics.add_collation(BlockChain::shard, BlockResult::ok, std::numeric_limits<double>::quiet_NaN(),
+  metrics.add_collation(BlockChain::shard, BlockResult::ok, FirstInWindow::yes,
+                        std::numeric_limits<double>::quiet_NaN(),
                         {.real = std::numeric_limits<double>::infinity(), .cpu = 0.25}, 0.0);
 
   auto out = render(metrics, "");
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                       "clock=\"elapsed\"} 0.000000"));
+                       "first=\"1\",clock=\"elapsed\"} 0.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                       "clock=\"real\"} 0.000000"));
+                       "first=\"1\",clock=\"real\"} 0.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                       "clock=\"cpu\"} 1.000000"));
+                       "first=\"1\",clock=\"cpu\"} 1.000000"));
   ASSERT_TRUE(out.find("block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
                        "phase=\"total\",clock=\"elapsed\"") == std::string::npos);
   ASSERT_TRUE(out.find("block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
@@ -1170,6 +1230,85 @@ TEST(Metrics, BlockProcessingDropsNonFiniteTimerSamplesIndependently) {
   ASSERT_TRUE(has_line(out,
                        "block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
                        "phase=\"total\",clock=\"cpu\"} 0.250000"));
+}
+
+TEST(Metrics, BlockProcessingSplitsFirstInWindowCollationsOnly) {
+  BlockProcessingMetrics metrics;
+  metrics.add_collation(BlockChain::shard, BlockResult::ok, FirstInWindow::yes, 0.4, {.real = 0.4, .cpu = 0.2}, 0.0);
+  metrics.add_collation(BlockChain::shard, BlockResult::ok, FirstInWindow::no, 0.02, {.real = 0.02, .cpu = 0.01}, 0.0);
+  metrics.add_collation(BlockChain::shard, BlockResult::error, FirstInWindow::no, 0.3, {.real = 0.3, .cpu = 0.1}, 0.0);
+  metrics.add_collation_work(BlockChain::shard, FirstInWindow::yes, {.transactions = 90, .gas = 900});
+  metrics.add_collation_work(BlockChain::shard, FirstInWindow::no, {.transactions = 10, .gas = 100});
+  metrics.add_validation(BlockChain::shard, BlockResult::ok, 0.05, {.real = 0.05, .cpu = 0.03}, 0.05);
+
+  auto out = render(metrics, "ton");
+  ASSERT_TRUE(has_line(out, "ton_collation_transactions_total{chain=\"shard\",first=\"1\"} 90.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_transactions_total{chain=\"shard\",first=\"0\"} 10.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_gas_total{chain=\"shard\",first=\"1\"} 900.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_gas_total{chain=\"shard\",first=\"0\"} 100.000000"));
+  ASSERT_TRUE(
+      has_line(out,
+               "ton_block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
+               "first=\"1\",clock=\"elapsed\"} 1.000000"));
+  ASSERT_TRUE(
+      has_line(out,
+               "ton_block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
+               "first=\"0\",clock=\"elapsed\"} 1.000000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"shard\","
+                       "result=\"ok\",first=\"1\",clock=\"elapsed\"} 0.400000"));
+  ASSERT_TRUE(has_line(out,
+                       "ton_block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"shard\","
+                       "result=\"ok\",first=\"0\",clock=\"elapsed\"} 0.020000"));
+  // Validation shares the family but never carries the window-slot axis, and the phase families
+  // stay unsplit for both operations.
+  ASSERT_TRUE(has_line(out,
+                       "ton_block_processing_duration_seconds_count{operation=\"validate\",chain=\"shard\","
+                       "result=\"ok\",clock=\"elapsed\"} 1.000000"));
+  ASSERT_EQ(0u, count_of(out, "operation=\"validate\",chain=\"shard\",result=\"ok\",first="));
+  ASSERT_EQ(0u, count_of(out,
+                         "ton_block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
+                         "first="));
+  ASSERT_EQ(0u, count_of(out,
+                         "ton_block_processing_phase_recent_max_seconds{operation=\"collate\",chain=\"shard\","
+                         "result=\"ok\",first="));
+}
+
+TEST(Metrics, BlockProcessingOutQueueKeepsDepthAndSumsProgress) {
+  BlockProcessingMetrics total, delta;
+  total.add_collation_out_queue(BlockChain::shard, {.size = 900, .cleaned = 3, .processed = 40, .skipped = 1});
+  total.add_collation_out_queue(BlockChain::shard, {.size = 700, .cleaned = 5, .processed = 60, .skipped = 2});
+  delta.add_collation_out_queue(BlockChain::shard, {.size = 1500, .cleaned = 1, .processed = 10, .skipped = 0});
+  delta.add_collation_out_queue(BlockChain::master, {.size = 4, .cleaned = 0, .processed = 0, .skipped = 0});
+  total += delta;
+
+  auto out = render(total, "ton");
+  // The depth is the last observation per chain, and merging keeps the worst of the two snapshots.
+  ASSERT_TRUE(has_line(out, "ton_collation_out_queue_size{chain=\"shard\"} 1500.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_out_queue_size{chain=\"master\"} 4.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_out_queue_cleaned_total{chain=\"shard\"} 9.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_out_queue_processed_total{chain=\"shard\"} 110.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_out_queue_skipped_total{chain=\"shard\"} 3.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_out_queue_cleaned_total{chain=\"master\"} 0.000000"));
+}
+
+TEST(Metrics, BlockProcessingStorageCacheCountsLookupsAndCells) {
+  BlockProcessingMetrics total, delta;
+  total.add_collation_storage_cache(BlockChain::shard, StorageCacheOutcome::hit, 4, 4000);
+  total.add_collation_storage_cache(BlockChain::shard, StorageCacheOutcome::miss, 1, 900);
+  total.add_collation_storage_cache(BlockChain::shard, StorageCacheOutcome::small, 6, 30);
+  delta.add_collation_storage_cache(BlockChain::shard, StorageCacheOutcome::hit, 2, 2000);
+  delta.add_collation_storage_cache(BlockChain::master, StorageCacheOutcome::miss, 3, 300);
+  total += delta;
+
+  auto out = render(total, "ton");
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_lookups_total{chain=\"shard\",outcome=\"hit\"} 6.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_lookups_total{chain=\"shard\",outcome=\"miss\"} 1.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_lookups_total{chain=\"shard\",outcome=\"small\"} 6.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_cells_total{chain=\"shard\",outcome=\"hit\"} 6000.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_cells_total{chain=\"shard\",outcome=\"miss\"} 900.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_cells_total{chain=\"master\",outcome=\"miss\"} 300.000000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_storage_cache_lookups_total{chain=\"master\",outcome=\"hit\"} 0.000000"));
 }
 
 TEST(MetricsGolden, BlockProcessing) {
@@ -1184,6 +1323,12 @@ TEST(MetricsGolden, BlockProcessing) {
                 "ton_collation_block_bytes counter",
                 "ton_collation_collated_data_bytes counter",
                 "ton_collation_ext_messages_offered counter",
+                "ton_collation_out_queue_size gauge",
+                "ton_collation_out_queue_cleaned counter",
+                "ton_collation_out_queue_processed counter",
+                "ton_collation_out_queue_skipped counter",
+                "ton_collation_storage_cache_lookups counter",
+                "ton_collation_storage_cache_cells counter",
                 "ton_collation_want_split counter",
                 "ton_collation_overload counter",
             }),
