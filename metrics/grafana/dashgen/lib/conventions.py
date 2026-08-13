@@ -8,7 +8,6 @@ here is either a missing archetype or a justified raw_panel().
 """
 
 import copy
-import re
 import string
 from typing import NamedTuple
 
@@ -73,6 +72,15 @@ SLOT = "${slot_seconds:raw}"  # the Slot (s) textbox, read inline by every slot-
 def summed(by, body, *, agg="sum"):
     """`agg by (by) (body)`, or the ungrouped `agg(body)` when `by` is None."""
     return f"{agg} by ({by}) ({body})" if by else f"{agg}({body})"
+
+
+def same_reporters(left, right, *, by="job, instance"):
+    """True when two metric families expose exactly the same reporter label sets."""
+    left_set = summed(by, left, agg="max")
+    right_set = summed(by, right, agg="max")
+    left_only = f"count({left_set} unless on ({by}) {right_set}) or vector(0)"
+    right_only = f"count({right_set} unless on ({by}) {left_set}) or vector(0)"
+    return f"(({left_only}) == 0) and on () (({right_only}) == 0)"
 
 
 def rate(metric, by, *, over=RATE_WINDOW, per_tick=False, **labels):
@@ -200,7 +208,7 @@ def _overlay(item, transplant):
                     else ("bottomk", "min_over_time"))
     rank = f"{picker} by ({item.key}) (1, " if item.key else f"{picker}(1, "
     return (f" * on ({item.key or ''}) group_left({', '.join(transplant)})"
-            f" ({rank}{over}(({item.inner})[$__range:])) ^ 0)")
+            f" ({rank}{over}(({item.inner})[$__range:] @ end())) ^ 0)")
 
 
 LIST_LEGEND = {"displayMode": "list", "placement": "bottom", "showLegend": True, "calcs": []}
@@ -354,8 +362,9 @@ def standard_variables():
             label="instance",
             query='label_values(up{job=~"$job"}, instance)',
             description=(
-                "Node filter within the selected job. Panels marked (chain) aggregate over all "
-                "selected instances."
+                "Node filter within the selected job. Node and fleet-diagnostic panels respect it; "
+                "chain-truth panels explicitly query every reporter in the job so selecting one "
+                "node cannot redefine the blockchain."
             ),
         ),
     ]
@@ -414,7 +423,7 @@ def _steps(spec):
 
 
 def _stat(title, lines, *, description, unit, decimals, thresholds, links, sparkline,
-          w, h, x, y, id, overrides):
+          w, h, x, y, id, query_scope, overrides):
     defaults = {
         "thresholds": _steps(thresholds),
         "mappings": [],
@@ -433,12 +442,13 @@ def _stat(title, lines, *, description, unit, decimals, thresholds, links, spark
                      textMode="value_and_name" if named else "auto",
                      graphMode="area" if sparkline else "none"),
         targets=_targets(lines, instant=True),
+        query_scope=query_scope,
         overrides=overrides,
     )
 
 
 def worst_node_stat(title, inner, *, unit, thresholds, description, id, decimals=None,
-                    drill=SELF, name_labels=("instance",), sparkline=True,
+                    drill=SELF, name_labels=("instance",), sparkline=False,
                     w=6, h=4, x=None, y=None, overrides=None):
     """The single worst node for `inner`, named on the tile and linked to its drill-down."""
     return _stat(
@@ -447,11 +457,13 @@ def worst_node_stat(title, inner, *, unit, thresholds, description, id, decimals
         description=description, unit=unit, decimals=decimals, thresholds=thresholds,
         links=[drill_link(drill)] if drill else None,
         sparkline=sparkline, w=w, h=h, x=x, y=y, id=id, overrides=overrides,
+        query_scope="selected",
     )
 
 
 def plain_stat(title, *lines, scope, unit, thresholds, description, id, decimals=None,
-               sparkline=True, w=6, h=4, x=None, y=None, overrides=None):
+               sparkline=False, w=6, h=4, x=None, y=None, query_scope="selected",
+               overrides=None):
     """A stat that deliberately is not per-node; `scope` records what it collapses over.
 
     Pass bare expressions for a single number, or `line()`s to show several named ones.
@@ -462,6 +474,7 @@ def plain_stat(title, *lines, scope, unit, thresholds, description, id, decimals
         title, lines,
         description=description, unit=unit, decimals=decimals, thresholds=thresholds,
         links=None, sparkline=sparkline, w=w, h=h, x=x, y=y, id=id, overrides=overrides,
+        query_scope=query_scope,
     )
 
 
@@ -558,97 +571,13 @@ def scorecard(title, columns, *, description, id, overview="ton-overview",
                  "sortBy": [{"displayName": sev.name, "desc": True}]},
         targets=targets,
         transformations=[drop_time, {"id": "merge", "options": {}}, organize],
+        query_scope="selected",
         overrides=overrides,
     )
 
 
-# --- Rule form: the same condition, rendered for a Prometheus rule file ------------------------
-#
-# A panel may read dashboard variables; an alert rule may not - Prometheus has no substitution.
-# `Condition.rule_expr` re-renders `red` for the pager instead of anyone writing it twice, by six
-# mechanical rewrites. The threshold and the metric expression are never restated, only rewritten.
-RULE_RATE_WINDOW = "1m"  # for $__rate_interval: 4 samples at the rules' 15s group interval
-SLOT_SERIES = "ton:slot_seconds"  # ton-deployment.yml's recorded constant, the alert-side $slot
-SCOPE_KEYS = {"node": "job, instance", "chain": "job"}  # what a rule groups by, per scope
-AGGREGATIONS = ("sum", "min", "max", "avg", "count", "quantile", "topk", "bottomk", "group",
-                "stddev", "stdvar")
-
-_FLEET_MATCHER = re.compile(r'(?:job=~"\$job"|instance=~"\$instance"),?')
-_BARE_AGG = re.compile(rf"\b({'|'.join(AGGREGATIONS)})\(")  # \b: clamp_min( is not min(
-_COMPARISON = re.compile(r"(<=|>=|==|!=|<|>) bool ")
-_SLOT_COMPARISON = re.compile(rf"(<=|>=|==|!=|<|>) bool \(([^()]*){re.escape(SLOT)}\)")
-_SLOT_JOIN = f"on () group_left () {SLOT_SERIES}"  # scalar-shaped join onto a one-series vector
-
-
-def rule_form(expr, scope):
-    """A panel bool as a rule-safe filtering expression, or raise if a variable survives.
-
-    In order: (1) the $job/$instance fleet filter goes - a rule sees everything scraped and the
-    alert's own labels say where; (2) a fleet-wide aggregation gains the scope's grouping, so one
-    Prometheus scraping two chains alerts on each rather than on their mixture, and every chain
-    alert carries the job that names its chain; (3) `on ()` follows that grouping; (4) Grafana's
-    adaptive rate window becomes a fixed one; (5) the slot textbox becomes the recorded constant -
-    as a vector join, because `0.5 * on () group_left () ton:slot_seconds` does not parse, only
-    `< on () group_left () (0.5 / ton:slot_seconds)` does, so a comparison against the slot moves
-    the whole threshold to the right of the operator; (6) `bool` goes, turning each 0/1 panel
-    signal into the filtering comparison an `alert:` needs - the value that survives is the
-    measurement, which is what `{{ $value }}` should print.
-    """
-    keys = SCOPE_KEYS[scope]
-    expr = _FLEET_MATCHER.sub("", expr).replace("{}", "")
-    expr = _BARE_AGG.sub(rf"\1 by ({keys}) (", expr)
-    expr = expr.replace("on ()", f"on ({keys})")
-    expr = expr.replace(RATE_WINDOW, RULE_RATE_WINDOW)
-    expr = _SLOT_COMPARISON.sub(rf"\1 on () group_left () (\g<2>{SLOT_SERIES})", expr)
-    expr = expr.replace(f"/ {SLOT}", f"/ {_SLOT_JOIN}")
-    expr = _COMPARISON.sub(r"\1 ", expr)
-    if "$" in expr or " bool " in expr:
-        raise ValueError(f"rule form still carries a dashboard variable or bool: {expr}")
-    return expr
-
-
-def _leading_comparison(expr):
-    """The condition's own threshold: its first comparison outside any bracket or string.
-
-    A condition whose top level is a conjunction of guarded arms - `(age > 120) * (up == 1)`,
-    `(age > 120) or (up == 1 unless ...)` - has no comparison at depth 0; its threshold is the one
-    in the leading arm, so descend into that arm rather than inventing a second copy of the number.
-    """
-    depth, quoted, opened, leading = 0, False, None, None
-    for i, char in enumerate(expr):
-        quoted ^= char == '"'
-        if quoted:
-            continue
-        if depth == 0 and (found := _COMPARISON.match(expr, i)):
-            return found.group(1), expr[found.end():].strip()
-        outermost = depth == 0 and char == "("
-        depth += (char in "([{") - (char in ")]}")
-        if outermost:
-            opened = i
-        elif depth == 0 and char == ")" and leading is None and opened is not None:
-            leading = expr[opened + 1:i]
-    return _leading_comparison(leading) if leading else None
-
-
-def threshold_of(expr):
-    """`> 1000`, `< (0.5 / slot)`: the condition's threshold as prose, for an alert annotation."""
-    found = _leading_comparison(expr)
-    if not found:
-        raise ValueError(f"no threshold comparison to quote in an annotation: {expr}")
-    return f"{found[0]} {found[1].replace(SLOT, 'slot')}"
-
-
 class Condition(NamedTuple):
-    """One triage condition: an inline red (and optional warn) bool over base ton_* metrics.
-
-    `red`/`warn` are 0/1 PromQL bools normalised to the scope key — (job, instance) for node
-    conditions, (job) or fleet for chain ones — so every triage panel derives from them inline,
-    with no recorded series. `for_s` is how long red must hold to count as firing in the inline
-    alerts table; `alertname` is the CamelCase name that table shares with the paging rule.
-
-    One definition, two renderings: `red` as written is the panel form, and `rule_expr` is the
-    same condition for metrics/prometheus/generate_rules.py to page on.
-    """
+    """One Grafana triage condition over base metrics, with no rule-file dependency."""
 
     key: str
     label: str
@@ -657,22 +586,17 @@ class Condition(NamedTuple):
     red: str
     warn: str
     for_s: int
-    alertname: str
-
-    @property
-    def rule_expr(self):
-        """`red` as a Prometheus rule expression: no dashboard variables, filtering not bool."""
-        return rule_form(self.red, self.scope)
-
-    @property
-    def threshold(self):
-        """The number the condition trips at, read back out of `red` so it is never restated."""
-        return threshold_of(self.red)
 
 
-def condition(key, label, *, severity, scope, red, for_s, alertname, warn=None):
+def condition(key, label, *, severity, scope, red, for_s, warn=None):
     """One registry entry. The board writes the inline exprs; every triage panel reads them here."""
-    return Condition(key, label, severity, scope, red, warn, for_s, alertname)
+    if scope not in {"node", "chain"}:
+        raise ValueError(f"triage condition {key!r}: invalid scope {scope!r}")
+    if severity not in {"critical", "warning", "info"}:
+        raise ValueError(f"triage condition {key!r}: invalid severity {severity!r}")
+    if for_s <= 0:
+        raise ValueError(f"triage condition {key!r}: debounce must be positive")
+    return Condition(key, label, severity, scope, red, warn, for_s)
 
 
 def _tagged(conditions, attr):
@@ -724,6 +648,7 @@ def breach_timeline(title, conditions, *, description, id, w=24, h=6, x=None, y=
                  "legend": {"showLegend": True, "displayMode": "list", "placement": "bottom"},
                  "tooltip": {"mode": "single", "sort": "none"}},
         targets=targets,
+        query_scope="mixed",
         overrides=overrides,
     )
 
@@ -758,6 +683,7 @@ def node_severity_timeline(title, conditions, *, description, id, w=24, h=8, x=N
                  "tooltip": {"mode": "single", "sort": "none"}},
         targets=[target(f"({node_severity(conditions)}) > 0", ref_id="A",
                         legend="{{instance}}")],
+        query_scope="selected",
         overrides=overrides,
     )
 
@@ -766,37 +692,32 @@ SEVERITY_COLORS = (("critical", "red"), ("warning", "orange"), ("info", "blue"))
 SEVERITY_RANK = {"critical": 2, "warning": 1, "info": 0}
 
 
-def _firing(c):
-    """A registry condition's firing series: red sustained past its for_s, tagged for the table.
+def _active(c):
+    """A registry condition's active series: red sustained past its debounce, tagged for the table.
 
     The subquery is `min_over_time((<red>)[for_s:])` — red is a computed inline bool, not a bare
     selector, so it needs subquery form; == 1 keeps only the sustained-firing series, and the value
     carries the severity rank so the hidden sevrank column sorts critical over warning over info.
     """
     fire = f"{SEVERITY_RANK[c.severity]} * (min_over_time(({c.red})[{c.for_s}s:]) == 1)"
-    for label, value in (("alertname", c.alertname), ("severity", c.severity), ("scope", c.scope)):
+    for label, value in (("condition", c.label), ("severity", c.severity), ("scope", c.scope)):
         fire = f'label_replace({fire}, "{label}", "{value}", "", "")'
     return fire
 
 
-def alerts_table(title, conditions, *, description, id, overview="ton-overview",
+def triage_table(title, conditions, *, description, id, overview="ton-overview",
                  w=24, h=6, x=None, y=None, overrides=None):
-    """A native table of the triage conditions firing right now, reconstructed inline.
+    """A native table of sustained triage conditions, reconstructed inline from base metrics.
 
-    Portable to any Prometheus with the base ton_* metrics: instead of reading the ALERTS series
-    (which needs our rule files loaded), one union query recomputes each registry condition's red
-    bool, keeps those sustained past their for_s, and tags each with its alertname, severity and
-    scope. The value is a severity rank so critical sorts above warning above info strictly; that
-    hidden sevrank column drives the sort. The severity cell is coloured by a value mapping; the
-    panel itself stays neutral. The instance cell links to that node; a chain condition has no
-    instance, so its cell is blank and no link resolves. An empty table is a healthy fleet — noValue
-    says so. This is the TRIAGE condition set (portable), not the full paging rule set in
-    ton-alerts.yml.
+    One union query recomputes each condition's red bool, keeps those sustained past `for_s`, and
+    tags each with its name, severity and scope. This is dashboard triage state, not an alertmanager
+    or paging surface. The hidden severity rank sorts critical above warning above info. A node row
+    links to that node; a chain condition has no instance and therefore no node drill-down.
     """
-    union = " or ".join(_firing(c) for c in conditions)
+    union = " or ".join(_active(c) for c in conditions)
     targets = [target(union, ref_id="A", instant=True, format="table")]
 
-    order = ["sevrank", "severity", "alertname", "instance", "scope"]
+    order = ["sevrank", "severity", "condition", "instance", "scope"]
     # Single query, so no merge: drop Time/job/__name__, name the value sevrank (hidden), order the
     # label columns. On an empty fleet the frame has no fields, so nothing renders but the noValue
     # — no ghost header the multi-query ALERTS version left behind.
@@ -816,7 +737,7 @@ def alerts_table(title, conditions, *, description, id, overview="ton-overview",
         defaults={"custom": {"align": "auto", "cellOptions": {"type": "auto"},
                              "filterable": False, "inspect": False},
                   "thresholds": _steps(thresholds()), "mappings": [],
-                  "noValue": "no firing alerts"},
+                  "noValue": "no active triage conditions"},
         field_overrides=[
             _cell_override("sevrank", hidden=True),
             severity_cell,
@@ -827,6 +748,7 @@ def alerts_table(title, conditions, *, description, id, overview="ton-overview",
                  "sortBy": [{"displayName": "sevrank", "desc": True}]},
         targets=targets,
         transformations=[organize],
+        query_scope="mixed",
         overrides=overrides,
     )
 
@@ -858,7 +780,7 @@ def _ts_custom(*, fill, style, line_width, axis_label, stacking, log):
 def _timeseries(title, description, *, unit, targets, bands, legend, fill, w, h, x, y, id,
                 line_width=2, axis_label="", stacking="none", log=None, color_mode=None,
                 min=None, max=None, decimals=None, tooltip=None, field_overrides=(),
-                transformations=(), overrides=None):
+                transformations=(), query_scope=None, overrides=None):
     spec = bands or thresholds()
     defaults = {
         "custom": _ts_custom(fill=fill, style=spec["style"], line_width=line_width,
@@ -879,6 +801,7 @@ def _timeseries(title, description, *, unit, targets, bands, legend, fill, w, h,
         options={"legend": copy.deepcopy(legend),
                  "tooltip": tooltip or {"mode": "multi", "sort": "desc"}},
         targets=targets,
+        query_scope=query_scope,
         overrides=overrides,
         **extra,
     )
@@ -894,14 +817,15 @@ def per_node_timeseries(title, *lines, unit, description, id, legend=LIST_LEGEND
         bands=thresholds, legend=legend, fill=fill, line_width=line_width,
         axis_label=axis_label, min=min, max=max, decimals=decimals,
         field_overrides=styles, transformations=transformations,
-        w=w, h=h, x=x, y=y, id=id, overrides=overrides,
+        w=w, h=h, x=x, y=y, id=id, query_scope="selected", overrides=overrides,
     )
 
 
 def chain_timeseries(title, *lines, scope, unit, description, id, legend=LIST_LEGEND,
                      thresholds=None, min=0, max=None, decimals=None, axis_label="",
                      fill=6, line_width=2, log=None, color_mode=None, styles=(),
-                     transformations=(), w=12, h=8, x=None, y=None, overrides=None):
+                     transformations=(), w=12, h=8, x=None, y=None, query_scope="selected",
+                     overrides=None):
     """A fixed-aggregation panel: chain-wide series, not collapsible per node.
 
     Every expression here must be chain-scoped by construction - a sum, a median, a ratio
@@ -920,18 +844,19 @@ def chain_timeseries(title, *lines, scope, unit, description, id, legend=LIST_LE
         bands=thresholds, legend=legend, fill=fill, line_width=line_width, log=log,
         axis_label=axis_label, color_mode=color_mode, min=min, max=max, decimals=decimals,
         field_overrides=styles, transformations=transformations,
-        w=w, h=h, x=x, y=y, id=id, overrides=overrides,
+        w=w, h=h, x=x, y=y, id=id, query_scope=query_scope, overrides=overrides,
     )
 
 
 def stacked_timeseries(title, *lines, scope, unit, description, id, legend=LIST_LEGEND,
                        thresholds=None, min=0, axis_label="", styles=(),
-                       w=12, h=9, x=None, y=None, overrides=None):
+                       w=12, h=9, x=None, y=None, query_scope="selected", overrides=None):
     """A breakdown whose bands add up: thin lines, generous fill, stacked to the total."""
     return chain_timeseries(
         title, *lines, scope=scope, unit=unit, description=description, id=id, legend=legend,
         thresholds=thresholds, min=min, axis_label=axis_label, styles=styles,
-        w=w, h=h, x=x, y=y, overrides=patch({"fieldConfig": {"defaults": {"custom": {
+        w=w, h=h, x=x, y=y, query_scope=query_scope,
+        overrides=patch({"fieldConfig": {"defaults": {"custom": {
             "fillOpacity": 18, "lineWidth": 1, "stacking": {"group": "A", "mode": "normal"}}}}},
             overrides),
     )
@@ -962,7 +887,7 @@ def fleet_timeseries(title, *lines, unit, description, id, transplant=NODE_LABEL
         tooltip={"mode": "multi", "sort": "desc", "hoverProximity": 10},
         field_overrides=list(styles) + attribution,
         transformations=([STRIP_NAMESPACES] if strip else []) + list(transformations),
-        w=w, h=h, x=x, y=y, id=id, overrides=overrides,
+        w=w, h=h, x=x, y=y, id=id, query_scope="mixed", overrides=overrides,
     )
 
 
@@ -979,7 +904,8 @@ def agg_line(inner, *, key=None, name=None, pick="max", top=""):
     maximum - and the ⇒ row names the least successful node, as on any min-picked series.
     """
     quantile = "${agg}" if pick == "max" else "1 - ${agg}"
-    return attributed(name or "{{%s}}" % key, inner, key=key, pick=pick, top=top,
+    default_name = " ".join(f"{{{{{label.strip()}}}}}" for label in key.split(",")) if key else None
+    return attributed(name or default_name, inner, key=key, pick=pick, top=top,
                       shown=summed(key, f"{quantile}, {inner}", agg="quantile"))
 
 
@@ -1026,15 +952,15 @@ def raw_panel(spec, *, x=None, y=None):
 
 __all__ = [
     "AGG_MARK", "ATTR", "ATTR_COLOR", "LIST_LEGEND", "NODE", "NODE_LABELS", "SEL", "SELF", "SLOT",
-    "SLOT_SERIES", "STRIP_NAMESPACES", "TABLE_LEGEND", "TICKS_TO_SECONDS",
+    "STRIP_NAMESPACES", "TABLE_LEGEND", "TICKS_TO_SECONDS",
     "TICKS_TO_SECONDS_OVER_RANGE", "WARN",
-    "agg_line", "agg_timeseries", "agg_variable", "alerts_table", "attributed", "breach_timeline",
-    "condition", "node_severity", "node_severity_timeline", "rule_form", "threshold_of",
+    "agg_line", "agg_timeseries", "agg_variable", "attributed", "breach_timeline",
+    "condition", "node_severity", "node_severity_timeline", "triage_table",
     "chain_timeseries", "column", "drill_link", "failure_bands", "fleet_timeseries", "gauge",
     "histogram_quantile",
     "line", "of_target_bands", "patch", "per_node_timeseries", "plain_stat", "rate", "ratio",
     "raw_panel", "recent_max", "reference_line", "rename_by_regex", "scorecard", "sel",
-    "series_style", "slot_variable", "stacked_timeseries", "standard_variables", "summed",
+    "same_reporters", "series_style", "slot_variable", "stacked_timeseries", "standard_variables", "summed",
     "table_legend", "tail_max_panel", "threshold_lines", "thresholds", "top_keys", "top_peak",
     "top_total", "unstacked_marker", "unstacked_total", "worker_occupancy", "worst_node_stat",
 ]

@@ -213,6 +213,7 @@ collapses the fleet carries its `class \u21d2 node` attribution row because `fle
 ```sh
 python3 -m metrics.grafana.dashgen.build build   # regenerate metrics/grafana/dashboards/*.json
 python3 -m metrics.grafana.dashgen.build check   # verify committed JSON == regenerated; exit 1 on drift
+python3 -m metrics.grafana.dashgen.build validate # build and run semantic dashboard checks
 ```
 
 Workflow: edit the board (or the convention), run `build`, review the JSON diff, commit both.
@@ -220,41 +221,18 @@ Never edit the JSON by hand — `check` is the CI gate that catches it. When a p
 appear on one more panel, it is one more archetype call in the board; when a pattern changes,
 it changes in `lib/conventions.py` for every panel at once.
 
-## Static validation
+## Validation
 
-Run this after editing a dashboard:
-
-```sh
-jq -e . metrics/grafana/dashboards/*.json >/dev/null
-
-for dashboard in metrics/grafana/dashboards/*.json; do
-  jq -e '
-    (.templating.list[0].name == "datasource") and
-    (.templating.list[0].type == "datasource") and
-    (.templating.list[0].query == "prometheus") and
-    (.templating.list[0].current == {}) and
-    ([.. | objects | .datasource?
-      | select(type == "object" and .type == "prometheus")
-      | .uid] as $uids
-      | ($uids | length) > 0
-      and ($uids | all(. == "${datasource}")))
-  ' "$dashboard" >/dev/null
-done
-```
-
-The check deliberately rejects hard-coded Prometheus UIDs in panels and query variables.
-
-The alerting side of the same surface has its own gates; run them together:
+Generation validates panel IDs, target refIds, legend label syntax, variables, grid bounds and
+overlaps, and explicit job-scoped query contracts. It also rejects a chain-truth panel that reads
+the Instance variable. Run both semantic validation and generated-file drift checks after editing:
 
 ```sh
-python3 ../prometheus/generate_rules.py --check
-promtool check rules ../prometheus/rules/*.yml
-promtool test rules ../prometheus/tests/ton-alerts.test.yml
+python3 -m metrics.grafana.dashgen.build validate
+python3 -m metrics.grafana.dashgen.build check
+promtool check rules metrics/prometheus/rules/ton-recording.yml
 ```
 
-Every board carries a `Firing alerts` annotation querying
-`ALERTS{alertstate="firing", job=~"$job"}`, emitted for all four by `dashgen/lib/core.py`, so the
-rules in `metrics/prometheus/` paint onto the panels. ton-overview's triage conditions are the
-source the paging rules in `ton-triage-alerts.yml` are generated from, which is what the first gate
-checks; for the rest, thresholds are shared between panel colours and alert expressions and
-`metrics/prometheus/README.md` holds the table both sides are kept in sync against.
+The Overview's Active triage conditions table evaluates its condition registry inline from base
+metrics. It is deliberately independent of Prometheus alert rules; paging and routing policy belong
+to each deployment.

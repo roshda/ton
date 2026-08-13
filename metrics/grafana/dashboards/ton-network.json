@@ -46,24 +46,6 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
-      },
-      {
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${datasource}"
-        },
-        "enable": true,
-        "hide": false,
-        "iconColor": "red",
-        "name": "Firing alerts",
-        "tagKeys": "severity,instance",
-        "target": {
-          "expr": "ALERTS{alertstate=\"firing\", job=~\"$job\"}",
-          "interval": "",
-          "refId": "Anno"
-        },
-        "textFormat": "{{severity}}: {{instance}}",
-        "titleFormat": "{{alertname}}"
       }
     ]
   },
@@ -151,7 +133,7 @@
         "regex": "",
         "hide": 0,
         "skipUrlSync": false,
-        "description": "Node filter within the selected job. Panels marked (chain) aggregate over all selected instances."
+        "description": "Node filter within the selected job. Node and fleet-diagnostic panels respect it; chain-truth panels explicitly query every reporter in the job so selecting one node cannot redefine the blockchain."
       },
       {
         "name": "agg",
@@ -299,7 +281,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -366,7 +348,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -442,7 +424,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -518,7 +500,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -594,7 +576,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -676,7 +658,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -1460,7 +1442,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (trust) (${agg}, sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0)) * on (trust) group_left(job, instance, ton_scope) (topk by (trust) (1, max_over_time((sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+          "expr": "quantile by (trust) (${agg}, sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0)) * on (trust) group_left(job, instance, ton_scope) (topk by (trust) (1, max_over_time((sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1469,7 +1451,7 @@
         },
         {
           "refId": "ATTR2",
-          "expr": "quantile by (trust) (${agg}, sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0)) * on (trust) group_left(job, instance, ton_scope) (topk by (trust) (1, max_over_time((sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+          "expr": "quantile by (trust) (${agg}, sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0)) * on (trust) group_left(job, instance, ton_scope) (topk by (trust) (1, max_over_time((sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1478,7 +1460,7 @@
         },
         {
           "refId": "ATTR3",
-          "expr": "quantile(${agg}, sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1487,7 +1469,7 @@
         },
         {
           "refId": "ATTR4",
-          "expr": "quantile(${agg}, (sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_lost_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time(((sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_lost_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, (sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_lost_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time(((sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_lost_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1496,7 +1478,7 @@
         },
         {
           "refId": "ATTR5",
-          "expr": "quantile(${agg}, sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1505,7 +1487,7 @@
         },
         {
           "refId": "ATTR6",
-          "expr": "quantile(${agg}, sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2069,7 +2051,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2078,7 +2060,7 @@
         },
         {
           "refId": "ATTR2",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_quic_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2087,7 +2069,7 @@
         },
         {
           "refId": "ATTR3",
-          "expr": "quantile by (trust, direction, reason) (${agg}, sum by (job, instance, ton_scope, trust, direction, reason) (rate(ton_quic_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0) * on (trust, direction, reason) group_left(job, instance, ton_scope) (topk by (trust, direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, trust, direction, reason) (rate(ton_quic_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (trust, direction, reason) (${agg}, sum by (job, instance, ton_scope, trust, direction, reason) (rate(ton_quic_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0) * on (trust, direction, reason) group_left(job, instance, ton_scope) (topk by (trust, direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, trust, direction, reason) (rate(ton_quic_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2096,7 +2078,7 @@
         },
         {
           "refId": "ATTR4",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2105,7 +2087,7 @@
         },
         {
           "refId": "ATTR5",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2114,7 +2096,7 @@
         },
         {
           "refId": "ATTR6",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_adnl_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2123,7 +2105,7 @@
         },
         {
           "refId": "ATTR7",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_transport_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2132,7 +2114,7 @@
         },
         {
           "refId": "ATTR8",
-          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile by (direction, reason) (${agg}, sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0) * on (direction, reason) group_left(job, instance, ton_scope) (topk by (direction, reason) (1, max_over_time((sum by (job, instance, ton_scope, direction, reason) (rate(ton_rldp2_app_dropped_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2316,7 +2298,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "max(ton_quic_transport_mean_rtt_seconds{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((ton_quic_transport_mean_rtt_seconds{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"})[$__range:])) ^ 0)",
+          "expr": "max(ton_quic_transport_mean_rtt_seconds{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}) * on () group_left(job, instance, ton_scope) (topk(1, max_over_time((ton_quic_transport_mean_rtt_seconds{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"})[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2710,7 +2692,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1)) * on (tl) group_left(job, instance, ton_scope) (topk by (tl) (1, max_over_time((sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1))[$__range:])) ^ 0)",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1)) * on (tl) group_left(job, instance, ton_scope) (topk by (tl) (1, max_over_time((sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -2988,7 +2970,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (trust, tl) (${agg}, sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0.1)) * on (trust, tl) group_left(job, instance, ton_scope) (topk by (trust, tl) (1, max_over_time((sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0.1))[$__range:])) ^ 0)",
+              "expr": "quantile by (trust, tl) (${agg}, sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0.1)) * on (trust, tl) group_left(job, instance, ton_scope) (topk by (trust, tl) (1, max_over_time((sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, trust, tl) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])) > 0.1))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -2997,7 +2979,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1)) * on (tl) group_left(job, instance, ton_scope) (topk by (tl) (1, max_over_time((sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1))[$__range:])) ^ 0)",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1)) * on (tl) group_left(job, instance, ton_scope) (topk by (tl) (1, max_over_time((sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -3006,7 +2988,7 @@
             },
             {
               "refId": "ATTR3",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1)) * on (tl) group_left(job, instance, ton_scope) (topk by (tl) (1, max_over_time((sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1))[$__range:])) ^ 0)",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1)) * on (tl) group_left(job, instance, ton_scope) (topk by (tl) (1, max_over_time((sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, tl) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0.1))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -3421,7 +3403,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -3430,7 +3412,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"completed\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"completed\"}[$__rate_interval])))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"completed\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"completed\"}[$__rate_interval])))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -3439,7 +3421,7 @@
             },
             {
               "refId": "ATTR3",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"rejected\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"rejected\"}[$__rate_interval])))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"rejected\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",result=\"rejected\"}[$__rate_interval])))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -3648,7 +3630,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile(1 - ${agg}, (sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[15m])) > 0)) * on () group_left(job, instance, ton_scope) (bottomk(1, min_over_time(((sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[15m])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile(1 - ${agg}, (sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[15m])) > 0)) * on () group_left(job, instance, ton_scope) (bottomk(1, min_over_time(((sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"out\"}[15m])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -3657,7 +3639,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile(1 - ${agg}, (sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\"}[15m])) > 0)) * on () group_left(job, instance, ton_scope) (bottomk(1, min_over_time(((sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\"}[15m])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile(1 - ${agg}, (sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\"}[15m])) > 0)) * on () group_left(job, instance, ton_scope) (bottomk(1, min_over_time(((sum by (job, instance, ton_scope) (rate(ton_quic_transport_handshakes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\",result=\"completed\"}[15m]))) / (sum by (job, instance, ton_scope) (rate(ton_quic_transport_connections_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",direction=\"in\"}[15m])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4141,7 +4123,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4150,7 +4132,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (trust, direction) (${agg}, sum by (job, instance, ton_scope, trust, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval]))) * on (trust, direction) group_left(job, instance, ton_scope) (topk by (trust, direction) (1, max_over_time((sum by (job, instance, ton_scope, trust, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])))[$__range:])) ^ 0)",
+              "expr": "quantile by (trust, direction) (${agg}, sum by (job, instance, ton_scope, trust, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval]))) * on (trust, direction) group_left(job, instance, ton_scope) (topk by (trust, direction) (1, max_over_time((sum by (job, instance, ton_scope, trust, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",trust=~\"$trust\"}[$__rate_interval])))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4159,7 +4141,7 @@
             },
             {
               "refId": "ATTR3",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4468,7 +4450,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (direction) (1 - ${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (bottomk by (direction) (1, min_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (1 - ${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (bottomk by (direction) (1, min_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4477,7 +4459,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (direction) (1 - ${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (bottomk by (direction) (1, min_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (1 - ${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (bottomk by (direction) (1, min_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_syscalls_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4747,7 +4729,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_quic_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_quic_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4756,7 +4738,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (direction) (${agg}, (sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope, direction) (label_replace(rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",tl!=\"rldp2.messagePart\"}[$__rate_interval]), \"layer\", \"adnl\", \"\", \"\") or label_replace(rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]), \"layer\", \"rldp2\", \"\", \"\")) > 0)) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time(((sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope, direction) (label_replace(rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",tl!=\"rldp2.messagePart\"}[$__rate_interval]), \"layer\", \"adnl\", \"\", \"\") or label_replace(rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]), \"layer\", \"rldp2\", \"\", \"\")) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, (sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope, direction) (label_replace(rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",tl!=\"rldp2.messagePart\"}[$__rate_interval]), \"layer\", \"adnl\", \"\", \"\") or label_replace(rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]), \"layer\", \"rldp2\", \"\", \"\")) > 0)) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time(((sum by (job, instance, ton_scope, direction) (rate(ton_adnl_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) / (sum by (job, instance, ton_scope, direction) (label_replace(rate(ton_adnl_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",tl!=\"rldp2.messagePart\"}[$__rate_interval]), \"layer\", \"adnl\", \"\", \"\") or label_replace(rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]), \"layer\", \"rldp2\", \"\", \"\")) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4765,7 +4747,7 @@
             },
             {
               "refId": "ATTR3",
-              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction) (${agg}, sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction) group_left(job, instance, ton_scope) (topk by (direction) (1, max_over_time((sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_wire_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) / (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_app_bytes_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -5834,108 +5816,12 @@
           "description": "Outbound RLDP2 query roundtrip and message-delivery p95 from fleet-summed histogram buckets. RLDP2 carries bulk transfers, so compare it separately from low-latency ADNL/QUIC. No data is normal when RLDP2 is idle. Delivery covers only sends carrying a timeout."
         },
         {
-          "id": 51,
-          "type": "timeseries",
-          "title": "RLDP2 wire activity",
-          "gridPos": {
-            "x": 0,
-            "y": 54,
-            "w": 24,
-            "h": 8
-          },
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "pps",
-              "custom": {
-                "lineWidth": 2,
-                "fillOpacity": 6,
-                "showPoints": "never",
-                "drawStyle": "line",
-                "lineInterpolation": "linear",
-                "barAlignment": 0,
-                "pointSize": 5,
-                "gradientMode": "none",
-                "spanNulls": false,
-                "insertNulls": false,
-                "stacking": {
-                  "group": "A",
-                  "mode": "none"
-                },
-                "axisPlacement": "auto",
-                "axisLabel": "",
-                "axisColorMode": "text",
-                "axisBorderShow": false,
-                "scaleDistribution": {
-                  "type": "linear"
-                },
-                "axisCenteredZero": false,
-                "hideFrom": {
-                  "legend": false,
-                  "tooltip": false,
-                  "viz": false
-                },
-                "thresholdsStyle": {
-                  "mode": "off"
-                }
-              },
-              "color": {
-                "mode": "palette-classic"
-              },
-              "thresholds": {
-                "mode": "absolute",
-                "steps": [
-                  {
-                    "color": "green",
-                    "value": null
-                  }
-                ]
-              },
-              "mappings": [],
-              "min": 0
-            },
-            "overrides": []
-          },
-          "options": {
-            "legend": {
-              "displayMode": "list",
-              "placement": "bottom",
-              "showLegend": true,
-              "calcs": []
-            },
-            "tooltip": {
-              "mode": "multi",
-              "sort": "desc"
-            }
-          },
-          "targets": [
-            {
-              "refId": "A",
-              "expr": "sum by (direction) (rate(ton_rldp2_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))",
-              "datasource": {
-                "type": "prometheus",
-                "uid": "${datasource}"
-              },
-              "editorMode": "code",
-              "range": true,
-              "instant": false,
-              "legendFormat": "wire packets {{direction}}"
-            }
-          ],
-          "pluginVersion": "12.0.0",
-          "transparent": false,
-          "description": "RLDP2 datagrams/s exchanged with ADNL across the fleet. A flat zero proves the metric is present while bulk transfer is idle. Transfer outcomes use their own panel and scale above."
-        },
-        {
           "id": 52,
           "type": "timeseries",
           "title": "RLDP2 transfer failures (${agg:text} node \u25be)",
           "gridPos": {
             "x": 12,
-            "y": 44,
+            "y": 46,
             "w": 12,
             "h": 9
           },
@@ -6112,7 +5998,7 @@
               "editorMode": "code",
               "range": true,
               "instant": false,
-              "legendFormat": "{{direction, state}}"
+              "legendFormat": "{{direction}} {{state}}"
             },
             {
               "refId": "B",
@@ -6128,17 +6014,113 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (direction, state) (${agg}, (sum by (job, instance, ton_scope, direction, state) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",state=~\"failed|timeout\"}[$__rate_interval])) / on (job, instance, ton_scope, direction) group_left sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) and on (job, instance, ton_scope, direction) (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction, state) group_left(job, instance, ton_scope) (topk by (direction, state) (1, max_over_time(((sum by (job, instance, ton_scope, direction, state) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",state=~\"failed|timeout\"}[$__rate_interval])) / on (job, instance, ton_scope, direction) group_left sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) and on (job, instance, ton_scope, direction) (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:])) ^ 0)",
+              "expr": "quantile by (direction, state) (${agg}, (sum by (job, instance, ton_scope, direction, state) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",state=~\"failed|timeout\"}[$__rate_interval])) / on (job, instance, ton_scope, direction) group_left sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) and on (job, instance, ton_scope, direction) (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0)) * on (direction, state) group_left(job, instance, ton_scope) (topk by (direction, state) (1, max_over_time(((sum by (job, instance, ton_scope, direction, state) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\",state=~\"failed|timeout\"}[$__rate_interval])) / on (job, instance, ton_scope, direction) group_left sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))) and on (job, instance, ton_scope, direction) (sum by (job, instance, ton_scope, direction) (rate(ton_rldp2_transport_transfers_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
               },
-              "legendFormat": "{{direction, state}} \u21d2 {{instance}}"
+              "legendFormat": "{{direction}} {{state}} \u21d2 {{instance}}"
             }
           ],
           "pluginVersion": "12.0.0",
           "transparent": false,
           "description": "\u25be Failed and timed-out whole RLDP2 transfers as a share of all terminal outcomes, split by direction, per node and then collapsed by the Node aggregation switch \u2014 at the default worst, the hover rows name that node. Completed transfers/s stays visible on the right axis as fleet activity context without flattening the failure signal. Yellow at 1%; red at 5%. Hover attribution: the tooltip lists \"series \u21d2 node\" rows (hidden from the chart) naming, per series, the node that dominated the visible range \u2014 its maximum over the whole range, or its minimum where low is the bad direction. That is deliberately one stable owner for the range rather than a name flickering sample by sample, so under a median or p95 node aggregation the plotted value is that aggregate while the name stays the range-dominant node."
+        },
+        {
+          "id": 51,
+          "type": "timeseries",
+          "title": "RLDP2 wire activity",
+          "gridPos": {
+            "x": 0,
+            "y": 55,
+            "w": 24,
+            "h": 8
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "pps",
+              "custom": {
+                "lineWidth": 2,
+                "fillOpacity": 6,
+                "showPoints": "never",
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "barAlignment": 0,
+                "pointSize": 5,
+                "gradientMode": "none",
+                "spanNulls": false,
+                "insertNulls": false,
+                "stacking": {
+                  "group": "A",
+                  "mode": "none"
+                },
+                "axisPlacement": "auto",
+                "axisLabel": "",
+                "axisColorMode": "text",
+                "axisBorderShow": false,
+                "scaleDistribution": {
+                  "type": "linear"
+                },
+                "axisCenteredZero": false,
+                "hideFrom": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": false
+                },
+                "thresholdsStyle": {
+                  "mode": "off"
+                }
+              },
+              "color": {
+                "mode": "palette-classic"
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  }
+                ]
+              },
+              "mappings": [],
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true,
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (direction) (rate(ton_rldp2_wire_packets_total{job=~\"$job\",instance=~\"$instance\",ton_scope=~\"$scope\"}[$__rate_interval]))",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "editorMode": "code",
+              "range": true,
+              "instant": false,
+              "legendFormat": "wire packets {{direction}}"
+            }
+          ],
+          "pluginVersion": "12.0.0",
+          "transparent": false,
+          "description": "RLDP2 datagrams/s exchanged with ADNL across the fleet. A flat zero proves the metric is present while bulk transfer is idle. Transfer outcomes use their own panel and scale above."
         }
       ],
       "title": "RLDP2 bulk transfers",

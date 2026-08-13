@@ -45,24 +45,6 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
-      },
-      {
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${datasource}"
-        },
-        "enable": true,
-        "hide": false,
-        "iconColor": "red",
-        "name": "Firing alerts",
-        "tagKeys": "severity,instance",
-        "target": {
-          "expr": "ALERTS{alertstate=\"firing\", job=~\"$job\"}",
-          "interval": "",
-          "refId": "Anno"
-        },
-        "textFormat": "{{severity}}: {{instance}}",
-        "titleFormat": "{{alertname}}"
       }
     ]
   },
@@ -150,7 +132,7 @@
         "regex": "",
         "hide": 0,
         "skipUrlSync": false,
-        "description": "Node filter within the selected job. Panels marked (chain) aggregate over all selected instances."
+        "description": "Node filter within the selected job. Node and fleet-diagnostic panels respect it; chain-truth panels explicitly query every reporter in the job so selecting one node cannot redefine the blockchain."
       },
       {
         "name": "agg",
@@ -298,7 +280,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -382,7 +364,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -465,7 +447,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -549,7 +531,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -633,7 +615,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -717,7 +699,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -793,7 +775,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -1372,7 +1354,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:])) ^ 0) and on (type) topk(8, sum by (type) (increase(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (type) (${agg}, sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:] @ end())) ^ 0) and on (type) topk(8, sum by (type) (increase(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1537,7 +1519,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))[$__range:])) ^ 0) and on (type) topk(8, sum by (type) (increase(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end())))",
+          "expr": "quantile by (type) (${agg}, sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))[$__range:] @ end())) ^ 0) and on (type) topk(8, sum by (type) (increase(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end())))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1798,7 +1780,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, (sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time(((sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:])) ^ 0) and on (type) topk(8, sum by (type) (increase(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (type) (${agg}, (sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time(((sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (type, job, instance) (rate(ton_actor_messages_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0) and on (type) topk(8, sum by (type) (increase(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1980,7 +1962,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_message_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_message_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:])) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_message_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_message_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_message_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:] @ end())) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_message_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2149,7 +2131,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_queue_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_queue_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:])) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_queue_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_queue_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_queue_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:] @ end())) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_queue_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2318,7 +2300,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_execute_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_execute_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:])) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_execute_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_execute_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_execute_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"} / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:] @ end())) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_execute_ticks{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2479,7 +2461,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_batch_messages{job=~\"$job\",instance=~\"$instance\",window=\"recent\"})) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_batch_messages{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}))[$__range:])) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_batch_messages{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end())))",
+          "expr": "quantile by (type) (${agg}, max by (type, job, instance) (ton_actor_max_batch_messages{job=~\"$job\",instance=~\"$instance\",window=\"recent\"})) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((max by (type, job, instance) (ton_actor_max_batch_messages{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}))[$__range:] @ end())) ^ 0) and on (type) topk(8, max by (type) (max_over_time(ton_actor_max_batch_messages{job=~\"$job\",instance=~\"$instance\",window=\"recent\"}[$__range] @ end())))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2657,7 +2639,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (op) (${agg}, sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (op) group_left(job, instance) (topk by (op) (1, max_over_time((sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:])) ^ 0) and on (op) topk(${perf_top:raw}, sum by (op) (increase(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (op) (${agg}, sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (op) group_left(job, instance) (topk by (op) (1, max_over_time((sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:] @ end())) ^ 0) and on (op) topk(${perf_top:raw}, sum by (op) (increase(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2813,7 +2795,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (op) (${agg}, sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) * on (op) group_left(job, instance) (topk by (op) (1, max_over_time((sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))[$__range:])) ^ 0) and on (op) topk(${perf_top:raw}, sum by (op) (increase(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end())))",
+          "expr": "quantile by (op) (${agg}, sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) * on (op) group_left(job, instance) (topk by (op) (1, max_over_time((sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))[$__range:] @ end())) ^ 0) and on (op) topk(${perf_top:raw}, sum by (op) (increase(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end())))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2969,7 +2951,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile by (op) (${agg}, (sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on (op) group_left(job, instance) (topk by (op) (1, max_over_time(((sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:])) ^ 0) and on (op) topk(${perf_top:raw}, sum by (op) (increase(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+          "expr": "quantile by (op) (${agg}, (sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on (op) group_left(job, instance) (topk by (op) (1, max_over_time(((sum by (op, job, instance) (rate(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) / (sum by (op, job, instance) (rate(ton_perf_ops_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0) and on (op) topk(${perf_top:raw}, sum by (op) (increase(ton_perf_op_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3040,7 +3022,7 @@
               "values": false
             },
             "colorMode": "value",
-            "graphMode": "area",
+            "graphMode": "none",
             "justifyMode": "auto",
             "orientation": "auto",
             "percentChangeColorMode": "standard",
@@ -3109,7 +3091,7 @@
               "values": false
             },
             "colorMode": "value",
-            "graphMode": "area",
+            "graphMode": "none",
             "justifyMode": "auto",
             "orientation": "auto",
             "percentChangeColorMode": "standard",

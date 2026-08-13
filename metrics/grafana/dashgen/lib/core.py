@@ -6,19 +6,22 @@ conventions.py, per-dashboard content one level up.
 
 import copy
 import json
+import re
 
 __all__ = [
-    "ALERTS_ANNOTATION", "ALL", "BUILTIN_ANNOTATION", "DATASOURCE", "GRID_WIDTH", "NODE",
+    "ALL", "BUILTIN_ANNOTATION", "DATASOURCE", "GRID_WIDTH", "JOB", "JOB_SEL", "NODE",
     "PLUGIN_VERSION", "REQUIRES", "SCHEMA_VERSION", "SEL", "SELF_UID", "dashboard", "ds",
     "flatten", "nav_link", "pack", "panel", "patch", "ratio", "row", "sel", "target",
-    "variable_custom", "variable_datasource", "variable_query", "variable_textbox",
+    "validate_dashboard", "variable_custom", "variable_datasource", "variable_query",
+    "variable_textbox",
 ]
 
 GRID_WIDTH = 24
 SELF_UID = "${__self__}"  # placeholder for "this board", resolved by dashboard()
 PLUGIN_VERSION = "12.0.0"
 SCHEMA_VERSION = 39
-NODE = {"job": "~$job", "instance": "~$instance"}  # the fleet filter every series carries
+JOB = {"job": "~$job"}  # all reporters in the selected network; never narrowed by Instance
+NODE = {**JOB, "instance": "~$instance"}  # reporters selected by the dashboard's node filter
 DATASOURCE = {"type": "prometheus", "uid": "${datasource}"}
 
 REQUIRES = [
@@ -36,22 +39,6 @@ BUILTIN_ANNOTATION = {
     "type": "dashboard",
 }
 
-# Every board paints the alerts of metrics/prometheus/rules on its own panels. Scoped by $job
-# only: chain-level alerts carry no instance label, so an instance filter would hide them.
-ALERTS_ANNOTATION = {
-    "datasource": DATASOURCE,
-    "enable": True,
-    "hide": False,
-    "iconColor": "red",
-    "name": "Firing alerts",
-    "tagKeys": "severity,instance",
-    "target": {"expr": 'ALERTS{alertstate="firing", job=~"$job"}',
-               "interval": "", "refId": "Anno"},
-    "textFormat": "{{severity}}: {{instance}}",
-    "titleFormat": "{{alertname}}",
-}
-
-
 def ds():
     return dict(DATASOURCE)
 
@@ -62,8 +49,8 @@ MATCHERS = (("!~", "!~"), ("!", "!="), ("~", "=~"))
 def sel(**labels):
     """Label matchers in the order written; '~', '!' and '!~' prefixes pick the operator.
 
-    A list value repeats the label (`chain=["master", "~$chain"]`). Every selector opens
-    with the fleet filter, so spread `**NODE` first and let the panel's own labels follow.
+    A list value repeats the label (`chain=["master", "~$chain"]`). Callers choose `**NODE`
+    for the selected reporters or `**JOB` for chain truth across every reporter in the job.
     """
     def one(name, value):
         for prefix, op in MATCHERS:
@@ -76,6 +63,7 @@ def sel(**labels):
 
 
 SEL = sel(**NODE)
+JOB_SEL = sel(**JOB)
 
 
 def ratio(numerator, denominator):
@@ -123,7 +111,8 @@ def target(expr, *, ref_id="A", legend=None, instant=False, range_=None, bare=Fa
 
 
 def panel(type, title, description, *, unit, w, h, targets, id, x=None, y=None,
-          defaults=None, field_overrides=(), options=None, overrides=None, **extra):
+          defaults=None, field_overrides=(), options=None, overrides=None, query_scope=None,
+          **extra):
     """Panel skeleton. `description` is positional because a panel without one ships blind."""
     if not (description or "").strip():
         raise ValueError(f"panel {title!r} has no description")
@@ -143,6 +132,10 @@ def panel(type, title, description, *, unit, w, h, targets, id, x=None, y=None,
         "transparent": False,
         "description": description,
     }
+    if query_scope is not None:
+        if query_scope not in {"selected", "job", "mixed"}:
+            raise ValueError(f"panel {title!r}: invalid query scope {query_scope!r}")
+        body["_queryScope"] = query_scope
     body.update(copy.deepcopy(extra))
     return patch(body, overrides)
 
@@ -173,7 +166,7 @@ def flatten(panels):
     return out
 
 
-def pack(panels, top=0):
+def _pack_in_place(panels, top):
     """Flow panels left to right, wrapping at 24 columns; an explicit x or y always wins.
 
     A row starts below everything placed so far, so a hand-positioned panel that
@@ -185,7 +178,7 @@ def pack(panels, top=0):
         if p["type"] == "row":
             g["x"], g["y"] = 0, floor
             if p["collapsed"]:
-                pack(p["panels"], floor + 1)
+                _pack_in_place(p["panels"], floor + 1)
             y, x, band, floor = floor + 1, 0, 0, floor + 1
             continue
         if g["x"] is None and x + g["w"] > GRID_WIDTH:
@@ -195,6 +188,135 @@ def pack(panels, top=0):
         x, band = x + g["w"], max(band, g["h"])
         floor = max(floor, g["y"] + g["h"])
     return panels
+
+
+def pack(panels, top=0):
+    """Return a packed deep copy, leaving reusable module-level panel specifications untouched."""
+    return _pack_in_place(copy.deepcopy(list(panels)), top)
+
+
+_REF_ID = re.compile(r"[A-Z][A-Z0-9]*")
+_LABEL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LEGEND_LABEL = re.compile(r"{{([^{}]+)}}")
+_VARIABLE = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
+def _walk_panels(panels):
+    for item in panels:
+        yield item
+        yield from _walk_panels(item.get("panels", []))
+
+
+def _without_descriptions(value):
+    """The variable linter checks executable/configuration strings, not prose examples."""
+    if isinstance(value, dict):
+        return {key: _without_descriptions(item) for key, item in value.items()
+                if key != "description"}
+    if isinstance(value, list):
+        return [_without_descriptions(item) for item in value]
+    return value
+
+
+def _validate_layout(panels, context, *, parent_row=None):
+    rectangles = []
+    for item in panels:
+        label = f"{context}: panel {item.get('id')} {item.get('title')!r}"
+        grid = item.get("gridPos", {})
+        for key in ("x", "y", "w", "h"):
+            if not isinstance(grid.get(key), int):
+                raise ValueError(f"{label}: gridPos.{key} must be an integer")
+        if grid["w"] <= 0 or grid["h"] <= 0:
+            raise ValueError(f"{label}: grid size must be positive")
+        if grid["x"] < 0 or grid["x"] + grid["w"] > GRID_WIDTH or grid["y"] < 0:
+            raise ValueError(f"{label}: grid position is outside the {GRID_WIDTH}-column canvas")
+        if parent_row is not None and grid["y"] < parent_row["gridPos"]["y"] + 1:
+            raise ValueError(f"{label}: collapsed-row child starts above its row")
+        rectangles.append((item, grid))
+
+    for i, (left, a) in enumerate(rectangles):
+        for right, b in rectangles[i + 1:]:
+            overlaps = (a["x"] < b["x"] + b["w"] and b["x"] < a["x"] + a["w"]
+                        and a["y"] < b["y"] + b["h"] and b["y"] < a["y"] + a["h"])
+            if overlaps:
+                raise ValueError(
+                    f"{context}: panel {left['id']} {left['title']!r} overlaps "
+                    f"panel {right['id']} {right['title']!r}"
+                )
+
+    for item in panels:
+        nested = item.get("panels", [])
+        if nested:
+            _validate_layout(nested, f"{context} / row {item['title']!r}", parent_row=item)
+
+
+def validate_dashboard(board, *, require_scope=False):
+    """Reject semantic dashboard mistakes that Grafana otherwise accepts silently."""
+    uid = board.get("uid", "<unknown>")
+    panels = list(_walk_panels(board.get("panels", [])))
+
+    ids = set()
+    for item in panels:
+        panel_id = item.get("id")
+        if not isinstance(panel_id, int) or panel_id <= 0:
+            raise ValueError(f"{uid}: panel {item.get('title')!r} has invalid id {panel_id!r}")
+        if panel_id in ids:
+            raise ValueError(f"{uid}: duplicate panel id {panel_id}")
+        ids.add(panel_id)
+
+        refs = set()
+        for query in item.get("targets", []):
+            ref = query.get("refId")
+            if not isinstance(ref, str) or _REF_ID.fullmatch(ref) is None:
+                raise ValueError(f"{uid}: panel {panel_id} has invalid refId {ref!r}")
+            if ref in refs:
+                raise ValueError(f"{uid}: panel {panel_id} has duplicate refId {ref!r}")
+            refs.add(ref)
+            legend = query.get("legendFormat", "")
+            for label in _LEGEND_LABEL.findall(legend):
+                if _LABEL_NAME.fullmatch(label) is None:
+                    raise ValueError(
+                        f"{uid}: panel {panel_id} legend contains invalid label {label!r}"
+                    )
+
+        scope = item.get("_queryScope")
+        if require_scope and item.get("targets") and scope is None:
+            raise ValueError(f"{uid}: panel {panel_id} has no declared query scope")
+        if scope == "job" and any("$instance" in query.get("expr", "")
+                                  for query in item.get("targets", [])):
+            raise ValueError(f"{uid}: job-scoped panel {panel_id} is narrowed by $instance")
+
+    variables = board.get("templating", {}).get("list", [])
+    names = [variable.get("name") for variable in variables]
+    if any(not isinstance(name, str) or _LABEL_NAME.fullmatch(name) is None for name in names):
+        raise ValueError(f"{uid}: variable names must be Prometheus-style identifiers")
+    if len(names) != len(set(names)):
+        raise ValueError(f"{uid}: duplicate dashboard variable")
+    for variable in variables:
+        if not str(variable.get("description", "")).strip():
+            raise ValueError(f"{uid}: variable {variable['name']!r} has no description")
+        if variable.get("type") == "custom":
+            selected = variable.get("current", {}).get("value")
+            options = {option.get("value") for option in variable.get("options", [])}
+            if selected not in options:
+                raise ValueError(f"{uid}: variable {variable['name']!r} selects an absent option")
+
+    declared = set(names)
+    serialized = json.dumps(_without_descriptions(board))
+    referenced = {left or right for left, right in _VARIABLE.findall(serialized)
+                  if not (left or right).startswith("__")}
+    missing = referenced - declared
+    if missing:
+        raise ValueError(f"{uid}: undeclared dashboard variable(s): {', '.join(sorted(missing))}")
+
+    _validate_layout(board.get("panels", []), uid)
+
+
+def _strip_internal_panel_fields(panels):
+    for item in panels:
+        item.pop("_queryScope", None)
+        _strip_internal_panel_fields(item.get("panels", []))
 
 
 def variable_datasource(name, *, label, description, query="prometheus"):
@@ -283,7 +405,7 @@ def variable_textbox(name, *, label, value, description):
 
 def dashboard(uid, title, tags, variables, panels, *, refresh, version,
               time=("now-30m", "now"), timezone="browser", graph_tooltip=1,
-              links=None, annotations=(BUILTIN_ANNOTATION, ALERTS_ANNOTATION),
+              links=None, annotations=(BUILTIN_ANNOTATION,),
               schema_version=SCHEMA_VERSION,
               editable=True, live_now=False, fiscal_year_start_month=0, week_start="", extra=None):
     board = patch({
@@ -303,7 +425,10 @@ def dashboard(uid, title, tags, variables, panels, *, refresh, version,
         "__requires": copy.deepcopy(REQUIRES),
         "annotations": {"list": copy.deepcopy(list(annotations))},
         "links": copy.deepcopy(list(links)) if links is not None else [nav_link()],
-        "templating": {"list": list(variables)},
+        "templating": {"list": copy.deepcopy(list(variables))},
         "panels": pack(flatten(panels)),
     }, extra)
-    return json.loads(json.dumps(board).replace(SELF_UID, uid))
+    board = json.loads(json.dumps(board).replace(SELF_UID, uid))
+    validate_dashboard(board, require_scope=True)
+    _strip_internal_panel_fields(board["panels"])
+    return board

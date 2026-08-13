@@ -1,8 +1,8 @@
-# Shared definitions: one expression feeding both the dashboards and the alerts.
+# Optional precomputed forms of common TON queries. Dashboards also work from base metrics alone.
 #
 # Chain-level rules aggregate by (job), never fleet-wide: one job is one blockchain, and a
 # Prometheus scraping mainnet and testnet must not reconcile them into one median.
-# Node-level rules keep (job, instance) so an alert built on them names WHERE.
+# Node-level rules keep (job, instance) so every consumer can attribute the result.
 # Tick counters are divided by each target's calibrated ton_actor_ticks_per_second before any
 # cross-target aggregation, exactly as METRICS.md requires.
 
@@ -121,7 +121,7 @@ groups:
            or (rate(ton_applied_ext_messages_total{chain="shard"}[1m])
                  and on (job, instance) (ton:node_synced == 1)))
 
-      # Slot-free: consumers divide by ton:slot_seconds from ton-deployment.yml.
+      # Slot-free: a consumer may divide by its own deployment's configured slot length.
       - record: ton:shard_collation_seconds_per_block:1m
         expr: |
           (

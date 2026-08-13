@@ -1,6 +1,8 @@
 """TON Overview: is the fleet healthy, and which board explains the answer."""
 
 from .lib import (
+    JOB,
+    JOB_SEL,
     LIST_LEGEND,
     NODE,
     SEL,
@@ -8,7 +10,6 @@ from .lib import (
     agg_line,
     agg_timeseries,
     agg_variable,
-    alerts_table,
     attributed,
     breach_timeline,
     chain_timeseries,
@@ -25,6 +26,7 @@ from .lib import (
     rate,
     ratio,
     row,
+    same_reporters,
     scorecard,
     sel,
     series_style,
@@ -35,6 +37,7 @@ from .lib import (
     thresholds,
     top_keys,
     top_total,
+    triage_table,
     worker_occupancy,
     worst_node_stat,
 )
@@ -55,11 +58,10 @@ def both_transports(metric, order, **labels):
 
 def masterchain_rate(over):
     """Masterchain blocks/s: the seqno delta when every node reports arrivals, else their median."""
-    seqno = f"ton_masterchain_seqno{SEL}"
-    arrivals = f"ton_first_received_total{sel(**NODE, workchain='-1')}"
+    seqno = f"ton_masterchain_seqno{JOB_SEL}"
+    arrivals = f"ton_first_received_total{sel(**JOB, workchain='-1')}"
     delta = f"clamp_min((max({seqno}) - max({seqno} offset 1m)) / 60, 0)"
-    everyone_reports = (f"count(max by (job, instance) ({seqno}))"
-                        f" == count(max by (job, instance) ({arrivals}))")
+    everyone_reports = same_reporters(seqno, arrivals)
     median = f"quantile(0.5, sum by (job, instance) (rate({arrivals}[{over}])))"
     return f"({delta} and on () ({everyone_reports})) or {median}"
 
@@ -71,25 +73,25 @@ def mc_age_floor():
     floor climbing means the fleet is behind together and no single node is to blame.
     """
     return (f"min by (job) (clamp_min(ton_masterchain_block_age_seconds"
-            f"{sel(job='~$job')}, 0))")
+            f"{JOB_SEL}, 0))")
 
 
 def shard_rate(over):
     """Shardchain blocks/s as the median node's first-arrival rate."""
-    arrivals = f"ton_first_received_total{sel(**NODE, workchain='0')}"
+    arrivals = f"ton_first_received_total{sel(**JOB, workchain='0')}"
     return f"quantile(0.5, sum by (job, instance) (rate({arrivals}[{over}])))"
 
 
 def shard_collations(over):
     """Shard blocks this fleet collated successfully - the denominator of the shard-rate ratios."""
     return summed(None, f"rate(ton_collated_blocks_total"
-                        f"{sel(**NODE, chain='shard', result='ok')}[{over}])")
+                        f"{sel(**JOB, chain='shard', result='ok')}[{over}])")
 
 
 def collation_budget(over):
     """Collation seconds per produced block, minus waiting, as a share of the configured slot."""
     def phase(name):
-        spent = sel(**NODE, operation="collate", chain="shard", phase=name,
+        spent = sel(**JOB, operation="collate", chain="shard", phase=name,
                     clock="elapsed", result="ok")
         return summed(None, f"rate(ton_block_processing_seconds_total{spent}[{over}])")
 
@@ -99,35 +101,36 @@ def collation_budget(over):
 
 def discarded_share(over):
     """Candidates collated but never applied - trustworthy only while every node reports both."""
-    counted = f"ton_collated_blocks_total{sel(**NODE, chain='shard', result='ok')}"
-    arrivals = f"ton_first_received_total{sel(**NODE, workchain='0')}"
-    both_report = (f"count(max by (job, instance) ({counted}))"
-                   f" == count(max by (job, instance) ({arrivals}))")
+    counted = f"ton_collated_blocks_total{sel(**JOB, chain='shard', result='ok')}"
+    arrivals = f"ton_first_received_total{sel(**JOB, workchain='0')}"
+    both_report = same_reporters(counted, arrivals)
     return (f"clamp_min(1 - {shard_rate(over)} / {shard_collations(over)}, 0)"
             f" and on () ({shard_collations(over)} > 0) and on () ({both_report})")
 
 
 def error_share(metric, over):
     """Failed attempts over all attempts for one block-production stage."""
-    attempts = f"ton_{metric}_blocks_total{sel(**NODE, chain='shard')}"
-    errors = f"ton_{metric}_blocks_total{sel(**NODE, chain='shard', result='error')}"
+    attempts = f"ton_{metric}_blocks_total{sel(**JOB, chain='shard')}"
+    errors = f"ton_{metric}_blocks_total{sel(**JOB, chain='shard', result='error')}"
     return (f"sum(rate({errors}[{over}]))"
             f" / (sum(rate({attempts}[{over}])) > 0)")
 
 
 def failure_ratio(name, failed, attempted, **labels):
-    """One node's failures over its attempts; the > 0 hides transports that never fail."""
+    """One node's failures over attempts; healthy zeroes stay in fleet percentiles."""
     by = "job, instance"
-    guarded = ratio(rate(failed, by, **labels), rate(attempted, by, **labels))
-    return agg_line(f"{guarded} > 0", name=name)
+    attempts = rate(attempted, by, **labels)
+    failures = rate(failed, by, **labels)
+    guarded = ratio(f"({failures}) or 0 * ({attempts})", attempts)
+    return agg_line(guarded, name=name)
 
 
 def synced_applied(over):
     """Applied externals per second, counting only nodes whose view of the chain is current."""
-    fresh = f"abs(ton_masterchain_block_age_seconds{SEL}) < 120"
-    caught_up = (f"clamp_min(ton_masterchain_seqno{SEL}"
-                 f" - ton_shardclient_seqno{SEL}, 0) <= 2")
-    applied = f"rate(ton_applied_ext_messages_total{sel(**NODE, chain='shard')}[{over}])"
+    fresh = f"abs(ton_masterchain_block_age_seconds{JOB_SEL}) < 120"
+    caught_up = (f"clamp_min(ton_masterchain_seqno{JOB_SEL}"
+                 f" - ton_shardclient_seqno{JOB_SEL}, 0) <= 2")
+    applied = f"rate(ton_applied_ext_messages_total{sel(**JOB, chain='shard')}[{over}])"
     return (f"quantile(0.5, {applied} and on (job, instance) ({fresh})"
             f" and on (job, instance) ({caught_up}))")
 
@@ -137,9 +140,9 @@ def chain_activity(title, chain, block_rate, *, id, description):
     def outcome(verb, metric, extra=""):
         return line(f"{verb} {{{{result}}}}{extra}",
                     summed("result", f"rate(ton_{metric}_blocks_total"
-                                     f"{sel(**NODE, chain=chain)}[{RATE}])"))
+                                     f"{sel(**JOB, chain=chain)}[{RATE}])"))
 
-    validators = summed("job, instance", f"ton_validator_groups{sel(**NODE, chain=chain)} > 0",
+    validators = summed("job, instance", f"ton_validator_groups{sel(**JOB, chain=chain)} > 0",
                         agg="max")
     per_validator = f" / scalar(clamp_min(count({validators}), 1))"
     validated = outcome("validated", "validated", " / validator")
@@ -148,7 +151,8 @@ def chain_activity(title, chain, block_rate, *, id, description):
         line("chain block rate", block_rate),
         outcome("collated", "collated"),
         line(validated.name, validated.expr + per_validator),
-        scope="every selected node", unit="ops", id=id, w=6, h=9,
+        scope="every reporter in the selected job", unit="ops", id=id, w=6, h=9,
+        query_scope="job",
         styles=[series_style("chain block rate", color="green"),
                 series_style("collated ok", color="blue"),
                 series_style("validated ok / validator", color="purple"),
@@ -180,9 +184,9 @@ def top_traffic(direction):
 
 # Triage conditions registry — one inline red/warn bool per condition over base ton_* metrics, the
 # single source of truth every triage panel derives from (severity, breach, scorecard sev column,
-# node timeline, alerts table). Node conditions (keyed (job, instance)) feed severity; chain ones
-# (keyed (job)/fleet) feed breach and the alerts table only. Thresholds are metrics/prometheus's
-# README table, so a red cell, a red breach band and the paging rule all agree. max by (job,
+# node timeline, triage table). Node conditions (keyed (job, instance)) feed severity; chain ones
+# (keyed (job)/fleet) feed breach and the triage table only. A red cell and red breach band derive
+# from the same expression. max by (job,
 # instance) normalises every node bool so a stray target label cannot leak into the severity sum.
 UP = f"max by (job, instance) (up{SEL})"
 EXPORT_AGE = (f"max by (job, instance) "
@@ -207,47 +211,47 @@ MC_STALE_RED = (f"({MC_AGE} > bool 120) or (({MC_REPORTED})"
 
 TRIAGE_CONDITIONS = [
     condition("unreachable", "unreachable", severity="critical", scope="node",
-              red=f"{UP} == bool 0", for_s=120, alertname="TonTargetDown"),
+              red=f"{UP} == bool 0", for_s=120),
     condition("exporter_stale", "exporter stale", severity="warning", scope="node",
               warn=f"({EXPORT_AGE} > bool 60) * ({UP} == bool 1)",
               red=f"({EXPORT_AGE} > bool 120) * ({UP} == bool 1)",
-              for_s=120, alertname="TonExporterCollectionStale"),
+              for_s=120),
     condition("mc_stale", "mc stale", severity="warning", scope="node",
               warn=f"{MC_AGE} > bool 30", red=MC_STALE_RED,
-              for_s=120, alertname="TonMasterchainStale"),
+              for_s=120),
     condition("shard_lag", "shard lag", severity="warning", scope="node",
               warn=f"{SHARD_LAG} > bool 5", red=f"{SHARD_LAG} > bool 20",
-              for_s=300, alertname="TonShardClientLagging"),
+              for_s=300),
     condition("cpu_saturated", "cpu saturated", severity="warning", scope="node",
               warn=f"({CPU_OCC}) > bool 0.8", red=f"({CPU_OCC}) > bool 0.95",
-              for_s=600, alertname="TonCpuWorkersSaturated"),
+              for_s=600),
     condition("io_saturated", "io saturated", severity="warning", scope="node",
               warn=f"({IO_OCC}) > bool 0.8", red=f"({IO_OCC}) > bool 0.95",
-              for_s=600, alertname="TonIoWorkerSaturated"),
+              for_s=600),
     condition("wedged_worker", "wedged worker", severity="critical", scope="node",
               warn=f"{WEDGE} > bool 5", red=f"{WEDGE} > bool 30",
-              for_s=60, alertname="TonWorkerWedged"),
+              for_s=60),
     condition("rx_overflow", "rx overflow", severity="warning", scope="node",
               warn=f"({RX_RATE}) > bool 10", red=f"({RX_RATE}) > bool 1000",
-              for_s=300, alertname="TonKernelRxOverflowSevere"),
+              for_s=300),
     # Red already means past the 600 s TTL, so the debounce only has to outlast a scrape or two:
     # a further five minutes of that would be detecting a stalled sweeper, not mempool pressure.
     condition("mempool_rot", "mempool rot", severity="warning", scope="node",
               warn=f"{MEMPOOL_AGE} > bool 300", red=f"{MEMPOOL_AGE} > bool 600",
-              for_s=60, alertname="TonMempoolOldestNearTTL"),
+              for_s=60),
     condition("mc_rate_low", "mc rate low", severity="critical", scope="chain",
               warn=f"({masterchain_rate('1m')}) < bool (0.8 / {SLOT})",
               red=f"({masterchain_rate('1m')}) < bool (0.5 / {SLOT})",
-              for_s=120, alertname="TonMasterchainBlockRateCritical"),
+              for_s=120),
     condition("chain_stalled", "chain stalled", severity="critical", scope="chain",
               red=f"({mc_age_floor()}) > bool 120",
-              for_s=120, alertname="TonMasterchainStalled"),
+              for_s=120),
     condition("shard_discard", "shard discard", severity="warning", scope="chain",
               red=f"({discarded_share('10m')}) > bool 0.3",
-              for_s=600, alertname="TonShardDiscardRatioHigh"),
+              for_s=600),
     condition("collation_slow", "collation slow", severity="warning", scope="chain",
               red=f"({collation_budget('1m')}) > bool 1",
-              for_s=300, alertname="TonCollationBudgetOverrun"),
+              for_s=300),
 ]
 
 # The inline composite the severity tiles, scorecard sev column and node timeline all read.
@@ -282,18 +286,16 @@ VARIABLES = [
 
 ROWS = [
     row("Triage", id=199, panels=[
-        alerts_table(
-            "Firing alerts", TRIAGE_CONDITIONS, id=39, w=24, h=6,
+        triage_table(
+            "Active triage conditions", TRIAGE_CONDITIONS, id=39, w=24, h=6,
             description=(
-                "The triage conditions firing right now, recomputed inline from the base ton_* "
-                "metrics — no recording rules or ALERTS series — so it populates on any Prometheus "
-                "(devnet included), a threshold change re-evaluates across history. Each row is a "
-                "condition whose red bool held past its debounce window. Critical sorts above "
-                "warning above info; the severity cell carries the colour and the panel body "
-                "stays neutral. The instance cell links to that node; a chain condition has no "
-                "instance, so its cell is blank. This is the TRIAGE condition set (portable), not "
-                "the full 32-rule paging set — that lives in ton-alerts.yml for Alertmanager. An "
-                "empty table means nothing is firing."
+                "Dashboard triage conditions active now, recomputed inline from base ton_* metrics "
+                "with no recording-rule or ALERTS dependency. Each row is a condition whose red "
+                "expression held for its debounce window. Critical sorts above warning above info; "
+                "the severity cell carries the colour and the panel body stays neutral. The instance "
+                "cell links to that node; a chain condition has no instance. This is operational "
+                "dashboard state, not a paging or Alertmanager surface. An empty table means no "
+                "triage condition is active."
             ),
         ),
         plain_stat(
@@ -337,7 +339,7 @@ ROWS = [
             description=(
                 "One row per selected node, worst severity first, so the first screen is the "
                 "worst nodes at any fleet size. Each cell paints its own threshold — the same "
-                "numbers the inline triage conditions and the alert rules use — and links to the "
+                "numbers the inline triage conditions use — and links to the "
                 "board that explains it: masterchain and mempool cells to TON Blockchain, worker "
                 "and wedge cells to TON Actors, RX overflow to TON Network, the node name to its "
                 "own overview. The leading severity column (inline node_severity) drives the sort "
@@ -364,8 +366,8 @@ ROWS = [
                 "inline over the visible range — so a band shows when a condition started and how "
                 "widespread it is. Covers node-level conditions (the count is nodes breaching) "
                 "and the chain-level ones below them — mc rate low, chain stalled, shard discard, "
-                "collation slow (the count is jobs, and each mirrors the matching alert), so every "
-                "firing condition here has a row that turns red with it. Green ok, red with the "
+                "collation slow (the count is jobs), so every active condition here has a row that "
+                "turns red with it. Green ok, red with the "
                 "count once anything breaches. Height is fixed at the condition count, so this "
                 "reads the same at eight nodes and four hundred; the two panels above say which "
                 "node."
@@ -467,7 +469,7 @@ ROWS = [
                 "variable. Set it to your scrape_config name or regex. Export age covers a "
                 "responsive but wedged collector; this covers an endpoint that no longer answers. "
                 "Renders 0 when no matching up series exist at all (job absent from Prometheus), "
-                "so pair with an absent(up) alert for total-pipeline loss."
+                "so pair with external scrape-target monitoring for total-pipeline loss."
             ),
         ),
         worst_node_stat(
@@ -488,6 +490,7 @@ ROWS = [
         plain_stat(
             "Masterchain block rate (of target)", f"({masterchain_rate('1m')}) * {SLOT}",
             id=23, scope="the whole chain", unit="percentunit", decimals=1, w=4,
+            query_scope="job",
             thresholds=of_target_bands(),
             description=(
                 "Canonical masterchain blocks applied per second over the last minute, evaluated "
@@ -504,9 +507,10 @@ ROWS = [
         plain_stat(
             "Shard block rate / active shard (of target)",
             f"(quantile(0.5, sum by (job, instance) (rate(ton_first_received_total"
-            f"{sel(**NODE, workchain='0')}[1m])) / on (job, instance) clamp_min(avg_over_time("
-            f"ton_active_shards{SEL}[1m]), 1))) * {SLOT}",
+            f"{sel(**JOB, workchain='0')}[1m])) / on (job, instance) clamp_min(avg_over_time("
+            f"ton_active_shards{JOB_SEL}[1m]), 1))) * {SLOT}",
             id=20, scope="the median node", unit="percentunit", decimals=1, w=4,
+            query_scope="job",
             thresholds=of_target_bands(),
             description=(
                 "Canonical shard blocks applied per second per active shard over the last minute, "
@@ -520,26 +524,14 @@ ROWS = [
             ),
         ),
         plain_stat(
-            "Active shards", f"max(ton_active_shards{SEL})",
+            "Active shards", f"max(ton_active_shards{JOB_SEL})",
             id=21, scope="the best-informed node", unit="short", w=4,
+            query_scope="job",
             thresholds=thresholds(base="blue"),
             description=(
                 "Active non-masterchain leaf shards in the latest applied masterchain state. This "
                 "is chain-level network topology, not the number of validator groups on one node, "
                 "so the value intentionally ignores Instance."
-            ),
-        ),
-        worst_node_stat(
-            "Mempool backlog", summed("job, instance", f"ton_mempool_ext_messages{SEL}",
-                                      agg="max"),
-            id=9, drill=BLOCKCHAIN, unit="short",
-            x=6, y=14,  # this tile sits on the second band, between the two 6-wide tiles
-            thresholds=thresholds(("yellow", 1000), ("red", 5000)),
-            description=(
-                "Pending external messages on the busiest node. A fleet sum scales with fleet size "
-                "and can hide which node is actually falling behind. Green <1k, yellow >=1k, red "
-                ">=5k. Growing = input exceeds chain capacity; see TON Blockchain -> External "
-                "messages."
             ),
         ),
         plain_stat(
@@ -588,10 +580,22 @@ ROWS = [
                 "rotation on small nets — that is rotation, not node loss."
             ),
         ),
+        worst_node_stat(
+            "Mempool backlog", summed("job, instance", f"ton_mempool_ext_messages{SEL}",
+                                      agg="max"),
+            id=9, drill=BLOCKCHAIN, unit="short",
+            thresholds=thresholds(("yellow", 1000), ("red", 5000)),
+            description=(
+                "Pending external messages on the busiest node. A fleet sum scales with fleet size "
+                "and can hide which node is actually falling behind. Green <1k, yellow >=1k, red "
+                ">=5k. Growing = input exceeds chain capacity; see TON Blockchain -> External "
+                "messages."
+            ),
+        ),
         plain_stat(
             "Applied external TPS (shard, synced)", synced_applied("1m"),
             id=28, scope="the median synced node", unit="ops", decimals=1,
-            x=12,  # skip past the mempool tile the packer already placed on this band
+            query_scope="job",
             thresholds=thresholds(base="blue"),
             description=(
                 "External messages observed in applied shardchain blocks per second over the last "
@@ -646,6 +650,7 @@ ROWS = [
         chain_timeseries(
             "Collation budget used (5m)", line("budget used", collation_budget("5m")),
             scope="every collator in the fleet", unit="percentunit", id=30, h=9,
+            query_scope="job",
             thresholds=thresholds(("yellow", 0.75), ("red", 1), style="line+area"),
             description=(
                 "Elapsed collation wall time per produced shard block over a rolling five-minute "
@@ -702,10 +707,9 @@ ROWS = [
                 "fire-and-forget messages whose confirmation never came; roundtrip ratios cover "
                 "queries that errored or timed out. Inbound failures include explicit errors and "
                 "abandoned answer promises; DHT is excluded because client-mode nodes "
-                "intentionally reject inbound DHT requests. Every series carries a > 0 guard so "
-                "flatlined-at-zero series (rldp2 on nets that don't use it, idle transports) "
-                "don't clutter the legend — an empty panel means no transport failures at all, and "
-                "at median or best the switch hides any transport most nodes never fail on. "
+                "intentionally reject inbound DHT requests. A node contributes a healthy zero when "
+                "it has attempts but no failures, so median and p95 describe the whole active fleet "
+                "rather than only failing nodes. A transport with no attempts renders No data. "
                 "Steady small percentages are normal; steps are not. Aggregates all ton_scope "
                 "values; ton-network filters by $scope, so numbers can differ."
             ),

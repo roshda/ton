@@ -689,24 +689,12 @@ ROWS = [
                 "sends carrying a timeout."
             ),
         ),
-        chain_timeseries(
-            "RLDP2 wire activity",
-            line("wire packets {{direction}}",
-                 net_rate("ton_rldp2_wire_packets_total", "direction")),
-            scope="every selected node", unit="pps", id=51, w=24,
-            description=(
-                "RLDP2 datagrams/s exchanged with ADNL across the fleet. A flat zero proves the "
-                "metric is present while bulk transfer is idle. Transfer outcomes use their own "
-                "panel and scale above."
-            ),
-        ),
         net_agg_timeseries(
             "RLDP2 transfer failures",
             agg_line(transfer_failure_share(), key="direction, state"),
             line("completed {{direction}}",
                  summed("direction", transfer_rate(state="completed"))),
             unit="percentunit", id=52,
-            x=12, y=44,  # sits beside the latency panel, above the full-width wire chart
             axis_label="failure share", thresholds=failure_bands(),
             legend=table_legend("lastNotNull", "max", sort="Max"),
             styles=[series_style("^completed ", regex=True, unit="ops", axis="right",
@@ -717,6 +705,17 @@ ROWS = [
                 "at the default worst, the hover rows name that node. "
                 "Completed transfers/s stays visible on the right axis as fleet activity context "
                 "without flattening the failure signal. Yellow at 1%; red at 5%."
+            ),
+        ),
+        chain_timeseries(
+            "RLDP2 wire activity",
+            line("wire packets {{direction}}",
+                 net_rate("ton_rldp2_wire_packets_total", "direction")),
+            scope="every selected node", unit="pps", id=51, w=24,
+            description=(
+                "RLDP2 datagrams/s exchanged with ADNL across the fleet. A flat zero proves the "
+                "metric is present while bulk transfer is idle. Transfer outcomes use their own "
+                "panel and scale above."
             ),
         ),
     ]),

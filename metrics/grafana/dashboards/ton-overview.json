@@ -45,24 +45,6 @@
         "iconColor": "rgba(0, 211, 255, 1)",
         "name": "Annotations & Alerts",
         "type": "dashboard"
-      },
-      {
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${datasource}"
-        },
-        "enable": true,
-        "hide": false,
-        "iconColor": "red",
-        "name": "Firing alerts",
-        "tagKeys": "severity,instance",
-        "target": {
-          "expr": "ALERTS{alertstate=\"firing\", job=~\"$job\"}",
-          "interval": "",
-          "refId": "Anno"
-        },
-        "textFormat": "{{severity}}: {{instance}}",
-        "titleFormat": "{{alertname}}"
       }
     ]
   },
@@ -150,7 +132,7 @@
         "regex": "",
         "hide": 0,
         "skipUrlSync": false,
-        "description": "Node filter within the selected job. Panels marked (chain) aggregate over all selected instances."
+        "description": "Node filter within the selected job. Node and fleet-diagnostic panels respect it; chain-truth panels explicitly query every reporter in the job so selecting one node cannot redefine the blockchain."
       },
       {
         "name": "agg",
@@ -228,7 +210,7 @@
     {
       "id": 39,
       "type": "table",
-      "title": "Firing alerts",
+      "title": "Active triage conditions",
       "gridPos": {
         "x": 0,
         "y": 1,
@@ -260,7 +242,7 @@
             ]
           },
           "mappings": [],
-          "noValue": "no firing alerts"
+          "noValue": "no active triage conditions"
         },
         "overrides": [
           {
@@ -353,7 +335,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "label_replace(label_replace(label_replace(2 * (min_over_time((max by (job, instance) (up{job=~\"$job\",instance=~\"$instance\"}) == bool 0)[120s:]) == 1), \"alertname\", \"TonTargetDown\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((max by (job, instance) (time() - ton_exporter_last_collection_timestamp_seconds{job=~\"$job\",instance=~\"$instance\"}) > bool 120) * (max by (job, instance) (up{job=~\"$job\",instance=~\"$instance\"}) == bool 1))[120s:]) == 1), \"alertname\", \"TonExporterCollectionStale\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((max by (job, instance) (clamp_min(ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"}, 0)) > bool 120) or ((count by (job, instance) (max_over_time(ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"}[1h])) > bool 0) unless max by (job, instance) (ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"})))[120s:]) == 1), \"alertname\", \"TonMasterchainStale\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time((max by (job, instance) (clamp_min(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} - ton_shardclient_seqno{job=~\"$job\",instance=~\"$instance\"}, 0)) > bool 20)[300s:]) == 1), \"alertname\", \"TonShardClientLagging\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((sum by (job, instance) (rate(ton_actor_worker_busy_ticks_total{job=~\"$job\",instance=~\"$instance\",worker=\"cpu\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})) / on (job, instance) clamp_min(sum by (job, instance) (ton_actor_worker_threads{job=~\"$job\",instance=~\"$instance\",worker=\"cpu\"}), 1)) > bool 0.95)[600s:]) == 1), \"alertname\", \"TonCpuWorkersSaturated\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((sum by (job, instance) (rate(ton_actor_worker_busy_ticks_total{job=~\"$job\",instance=~\"$instance\",worker=\"io\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})) / on (job, instance) clamp_min(sum by (job, instance) (ton_actor_worker_threads{job=~\"$job\",instance=~\"$instance\",worker=\"io\"}), 1)) > bool 0.95)[600s:]) == 1), \"alertname\", \"TonIoWorkerSaturated\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(2 * (min_over_time((max by (job, instance) (ton_actor_scheduler_current_execute_seconds{job=~\"$job\",instance=~\"$instance\"}) > bool 30)[60s:]) == 1), \"alertname\", \"TonWorkerWedged\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((sum by (job, instance) (label_replace(rate(ton_quic_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\",reason=\"limited\"}[$__rate_interval]), \"transport\", \"quic\", \"\", \"\") or label_replace(rate(ton_adnl_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\",reason=\"limited\"}[$__rate_interval]), \"transport\", \"adnl\", \"\", \"\"))) > bool 1000)[300s:]) == 1), \"alertname\", \"TonKernelRxOverflowSevere\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time((max by (job, instance) (ton_mempool_oldest_ext_message_age_seconds{job=~\"$job\",instance=~\"$instance\"}) > bool 600)[60s:]) == 1), \"alertname\", \"TonMempoolOldestNearTTL\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(2 * (min_over_time((((clamp_min((max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"}) - max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} offset 1m)) / 60, 0) and on () (count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"})) == count(max by (job, instance) (ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"})))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"}[1m])))) < bool (0.5 / ${slot_seconds:raw}))[120s:]) == 1), \"alertname\", \"TonMasterchainBlockRateCritical\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\") or label_replace(label_replace(label_replace(2 * (min_over_time(((min by (job) (clamp_min(ton_masterchain_block_age_seconds{job=~\"$job\"}, 0))) > bool 120)[120s:]) == 1), \"alertname\", \"TonMasterchainStalled\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((clamp_min(1 - quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"0\"}[10m]))) / sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[10m])), 0) and on () (sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[10m])) > 0) and on () (count(max by (job, instance) (ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"})) == count(max by (job, instance) (ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"0\"})))) > bool 0.3)[600s:]) == 1), \"alertname\", \"TonShardDiscardRatioHigh\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time((((sum(rate(ton_block_processing_seconds_total{job=~\"$job\",instance=~\"$instance\",operation=\"collate\",chain=\"shard\",phase=\"total\",clock=\"elapsed\",result=\"ok\"}[1m])) - sum(rate(ton_block_processing_seconds_total{job=~\"$job\",instance=~\"$instance\",operation=\"collate\",chain=\"shard\",phase=\"wait_externals\",clock=\"elapsed\",result=\"ok\"}[1m]))) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[1m])) > 0) / ${slot_seconds:raw}) > bool 1)[300s:]) == 1), \"alertname\", \"TonCollationBudgetOverrun\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\")",
+          "expr": "label_replace(label_replace(label_replace(2 * (min_over_time((max by (job, instance) (up{job=~\"$job\",instance=~\"$instance\"}) == bool 0)[120s:]) == 1), \"condition\", \"unreachable\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((max by (job, instance) (time() - ton_exporter_last_collection_timestamp_seconds{job=~\"$job\",instance=~\"$instance\"}) > bool 120) * (max by (job, instance) (up{job=~\"$job\",instance=~\"$instance\"}) == bool 1))[120s:]) == 1), \"condition\", \"exporter stale\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((max by (job, instance) (clamp_min(ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"}, 0)) > bool 120) or ((count by (job, instance) (max_over_time(ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"}[1h])) > bool 0) unless max by (job, instance) (ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"})))[120s:]) == 1), \"condition\", \"mc stale\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time((max by (job, instance) (clamp_min(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} - ton_shardclient_seqno{job=~\"$job\",instance=~\"$instance\"}, 0)) > bool 20)[300s:]) == 1), \"condition\", \"shard lag\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((sum by (job, instance) (rate(ton_actor_worker_busy_ticks_total{job=~\"$job\",instance=~\"$instance\",worker=\"cpu\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})) / on (job, instance) clamp_min(sum by (job, instance) (ton_actor_worker_threads{job=~\"$job\",instance=~\"$instance\",worker=\"cpu\"}), 1)) > bool 0.95)[600s:]) == 1), \"condition\", \"cpu saturated\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((sum by (job, instance) (rate(ton_actor_worker_busy_ticks_total{job=~\"$job\",instance=~\"$instance\",worker=\"io\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})) / on (job, instance) clamp_min(sum by (job, instance) (ton_actor_worker_threads{job=~\"$job\",instance=~\"$instance\",worker=\"io\"}), 1)) > bool 0.95)[600s:]) == 1), \"condition\", \"io saturated\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(2 * (min_over_time((max by (job, instance) (ton_actor_scheduler_current_execute_seconds{job=~\"$job\",instance=~\"$instance\"}) > bool 30)[60s:]) == 1), \"condition\", \"wedged worker\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((sum by (job, instance) (label_replace(rate(ton_quic_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\",reason=\"limited\"}[$__rate_interval]), \"transport\", \"quic\", \"\", \"\") or label_replace(rate(ton_adnl_wire_dropped_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\",reason=\"limited\"}[$__rate_interval]), \"transport\", \"adnl\", \"\", \"\"))) > bool 1000)[300s:]) == 1), \"condition\", \"rx overflow\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time((max by (job, instance) (ton_mempool_oldest_ext_message_age_seconds{job=~\"$job\",instance=~\"$instance\"}) > bool 600)[60s:]) == 1), \"condition\", \"mempool rot\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"node\", \"\", \"\") or label_replace(label_replace(label_replace(2 * (min_over_time((((clamp_min((max(ton_masterchain_seqno{job=~\"$job\"}) - max(ton_masterchain_seqno{job=~\"$job\"} offset 1m)) / 60, 0) and on () (((count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"}) unless on (job, instance) max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"})) or vector(0)) == 0) and on () ((count(max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"}) unless on (job, instance) max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"})) or vector(0)) == 0))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"-1\"}[1m])))) < bool (0.5 / ${slot_seconds:raw}))[120s:]) == 1), \"condition\", \"mc rate low\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\") or label_replace(label_replace(label_replace(2 * (min_over_time(((min by (job) (clamp_min(ton_masterchain_block_age_seconds{job=~\"$job\"}, 0))) > bool 120)[120s:]) == 1), \"condition\", \"chain stalled\", \"\", \"\"), \"severity\", \"critical\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time(((clamp_min(1 - quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"0\"}[10m]))) / sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[10m])), 0) and on () (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[10m])) > 0) and on () (((count(max by (job, instance) (ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}) unless on (job, instance) max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"0\"})) or vector(0)) == 0) and on () ((count(max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"0\"}) unless on (job, instance) max by (job, instance) (ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"})) or vector(0)) == 0))) > bool 0.3)[600s:]) == 1), \"condition\", \"shard discard\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\") or label_replace(label_replace(label_replace(1 * (min_over_time((((sum(rate(ton_block_processing_seconds_total{job=~\"$job\",operation=\"collate\",chain=\"shard\",phase=\"total\",clock=\"elapsed\",result=\"ok\"}[1m])) - sum(rate(ton_block_processing_seconds_total{job=~\"$job\",operation=\"collate\",chain=\"shard\",phase=\"wait_externals\",clock=\"elapsed\",result=\"ok\"}[1m]))) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[1m])) > 0) / ${slot_seconds:raw}) > bool 1)[300s:]) == 1), \"condition\", \"collation slow\", \"\", \"\"), \"severity\", \"warning\", \"\", \"\"), \"scope\", \"chain\", \"\", \"\")",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -366,7 +348,7 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "The triage conditions firing right now, recomputed inline from the base ton_* metrics \u2014 no recording rules or ALERTS series \u2014 so it populates on any Prometheus (devnet included), a threshold change re-evaluates across history. Each row is a condition whose red bool held past its debounce window. Critical sorts above warning above info; the severity cell carries the colour and the panel body stays neutral. The instance cell links to that node; a chain condition has no instance, so its cell is blank. This is the TRIAGE condition set (portable), not the full 32-rule paging set \u2014 that lives in ton-alerts.yml for Alertmanager. An empty table means nothing is firing.",
+      "description": "Dashboard triage conditions active now, recomputed inline from base ton_* metrics with no recording-rule or ALERTS dependency. Each row is a condition whose red expression held for its debounce window. Critical sorts above warning above info; the severity cell carries the colour and the panel body stays neutral. The instance cell links to that node; a chain condition has no instance. This is operational dashboard state, not a paging or Alertmanager surface. An empty table means no triage condition is active.",
       "transformations": [
         {
           "id": "organize",
@@ -382,7 +364,7 @@
             "indexByName": {
               "sevrank": 0,
               "severity": 1,
-              "alertname": 2,
+              "condition": 2,
               "instance": 3,
               "scope": 4
             }
@@ -436,7 +418,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -589,7 +571,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -1222,7 +1204,7 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "One row per selected node, worst severity first, so the first screen is the worst nodes at any fleet size. Each cell paints its own threshold \u2014 the same numbers the inline triage conditions and the alert rules use \u2014 and links to the board that explains it: masterchain and mempool cells to TON Blockchain, worker and wedge cells to TON Actors, RX overflow to TON Network, the node name to its own overview. The leading severity column (inline node_severity) drives the sort and is hidden. Instant vectors only: it loads at four hundred targets. Occupancy colours at 0.8/0.95 (the saturation condition), tighter than the 0.5/0.8 Fleet-health tiles, which watch a gentler slope.",
+      "description": "One row per selected node, worst severity first, so the first screen is the worst nodes at any fleet size. Each cell paints its own threshold \u2014 the same numbers the inline triage conditions use \u2014 and links to the board that explains it: masterchain and mempool cells to TON Blockchain, worker and wedge cells to TON Actors, RX overflow to TON Network, the node name to its own overview. The leading severity column (inline node_severity) drives the sort and is hidden. Instant vectors only: it loads at four hundred targets. Occupancy colours at 0.8/0.95 (the saturation condition), tighter than the 0.5/0.8 Fleet-health tiles, which watch a gentler slope.",
       "transformations": [
         {
           "id": "organize",
@@ -1559,7 +1541,7 @@
         },
         {
           "refId": "J",
-          "expr": "count((((clamp_min((max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"}) - max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} offset 1m)) / 60, 0) and on () (count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"})) == count(max by (job, instance) (ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"})))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"}[1m])))) < bool (0.5 / ${slot_seconds:raw})) == 1) or vector(0)",
+          "expr": "count((((clamp_min((max(ton_masterchain_seqno{job=~\"$job\"}) - max(ton_masterchain_seqno{job=~\"$job\"} offset 1m)) / 60, 0) and on () (((count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"}) unless on (job, instance) max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"})) or vector(0)) == 0) and on () ((count(max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"}) unless on (job, instance) max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"})) or vector(0)) == 0))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"-1\"}[1m])))) < bool (0.5 / ${slot_seconds:raw})) == 1) or vector(0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1583,7 +1565,7 @@
         },
         {
           "refId": "L",
-          "expr": "count(((clamp_min(1 - quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"0\"}[10m]))) / sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[10m])), 0) and on () (sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[10m])) > 0) and on () (count(max by (job, instance) (ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"})) == count(max by (job, instance) (ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"0\"})))) > bool 0.3) == 1) or vector(0)",
+          "expr": "count(((clamp_min(1 - quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"0\"}[10m]))) / sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[10m])), 0) and on () (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[10m])) > 0) and on () (((count(max by (job, instance) (ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}) unless on (job, instance) max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"0\"})) or vector(0)) == 0) and on () ((count(max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"0\"}) unless on (job, instance) max by (job, instance) (ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"})) or vector(0)) == 0))) > bool 0.3) == 1) or vector(0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1595,7 +1577,7 @@
         },
         {
           "refId": "M",
-          "expr": "count((((sum(rate(ton_block_processing_seconds_total{job=~\"$job\",instance=~\"$instance\",operation=\"collate\",chain=\"shard\",phase=\"total\",clock=\"elapsed\",result=\"ok\"}[1m])) - sum(rate(ton_block_processing_seconds_total{job=~\"$job\",instance=~\"$instance\",operation=\"collate\",chain=\"shard\",phase=\"wait_externals\",clock=\"elapsed\",result=\"ok\"}[1m]))) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[1m])) > 0) / ${slot_seconds:raw}) > bool 1) == 1) or vector(0)",
+          "expr": "count((((sum(rate(ton_block_processing_seconds_total{job=~\"$job\",operation=\"collate\",chain=\"shard\",phase=\"total\",clock=\"elapsed\",result=\"ok\"}[1m])) - sum(rate(ton_block_processing_seconds_total{job=~\"$job\",operation=\"collate\",chain=\"shard\",phase=\"wait_externals\",clock=\"elapsed\",result=\"ok\"}[1m]))) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[1m])) > 0) / ${slot_seconds:raw}) > bool 1) == 1) or vector(0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1608,7 +1590,7 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "One band per condition \u2014 the count breaching it, count(<red> == 1) computed inline over the visible range \u2014 so a band shows when a condition started and how widespread it is. Covers node-level conditions (the count is nodes breaching) and the chain-level ones below them \u2014 mc rate low, chain stalled, shard discard, collation slow (the count is jobs, and each mirrors the matching alert), so every firing condition here has a row that turns red with it. Green ok, red with the count once anything breaches. Height is fixed at the condition count, so this reads the same at eight nodes and four hundred; the two panels above say which node."
+      "description": "One band per condition \u2014 the count breaching it, count(<red> == 1) computed inline over the visible range \u2014 so a band shows when a condition started and how widespread it is. Covers node-level conditions (the count is nodes breaching) and the chain-level ones below them \u2014 mc rate low, chain stalled, shard discard, collation slow (the count is jobs), so every active condition here has a row that turns red with it. Green ok, red with the count once anything breaches. Height is fixed at the condition count, so this reads the same at eight nodes and four hundred; the two panels above say which node."
     },
     {
       "collapsed": false,
@@ -1681,7 +1663,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -1764,7 +1746,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -1848,7 +1830,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -1932,7 +1914,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2009,7 +1991,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2165,7 +2147,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2188,7 +2170,7 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "Configured Prometheus targets currently down for jobs matching the TON scrape job variable. Set it to your scrape_config name or regex. Export age covers a responsive but wedged collector; this covers an endpoint that no longer answers. Renders 0 when no matching up series exist at all (job absent from Prometheus), so pair with an absent(up) alert for total-pipeline loss."
+      "description": "Configured Prometheus targets currently down for jobs matching the TON scrape job variable. Set it to your scrape_config name or regex. Export age covers a responsive but wedged collector; this covers an endpoint that no longer answers. Renders 0 when no matching up series exist at all (job absent from Prometheus), so pair with external scrape-target monitoring for total-pipeline loss."
     },
     {
       "id": 7,
@@ -2337,7 +2319,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2348,7 +2330,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "((clamp_min((max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"}) - max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} offset 1m)) / 60, 0) and on () (count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"})) == count(max by (job, instance) (ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"})))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"}[1m])))) * ${slot_seconds:raw}",
+          "expr": "((clamp_min((max(ton_masterchain_seqno{job=~\"$job\"}) - max(ton_masterchain_seqno{job=~\"$job\"} offset 1m)) / 60, 0) and on () (((count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"}) unless on (job, instance) max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"})) or vector(0)) == 0) and on () ((count(max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"}) unless on (job, instance) max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"})) or vector(0)) == 0))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"-1\"}[1m])))) * ${slot_seconds:raw}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2413,7 +2395,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2424,7 +2406,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"0\"}[1m])) / on (job, instance) clamp_min(avg_over_time(ton_active_shards{job=~\"$job\",instance=~\"$instance\"}[1m]), 1))) * ${slot_seconds:raw}",
+          "expr": "(quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"0\"}[1m])) / on (job, instance) clamp_min(avg_over_time(ton_active_shards{job=~\"$job\"}[1m]), 1))) * ${slot_seconds:raw}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2480,7 +2462,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2491,7 +2473,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(ton_active_shards{job=~\"$job\",instance=~\"$instance\"})",
+          "expr": "max(ton_active_shards{job=~\"$job\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -2504,89 +2486,6 @@
       "pluginVersion": "12.0.0",
       "transparent": false,
       "description": "Active non-masterchain leaf shards in the latest applied masterchain state. This is chain-level network topology, not the number of validator groups on one node, so the value intentionally ignores Instance."
-    },
-    {
-      "id": 9,
-      "type": "stat",
-      "title": "Mempool backlog (worst node)",
-      "gridPos": {
-        "x": 6,
-        "y": 14,
-        "w": 6,
-        "h": 4
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 1000
-              },
-              {
-                "color": "red",
-                "value": 5000
-              }
-            ]
-          },
-          "mappings": [],
-          "color": {
-            "mode": "thresholds"
-          },
-          "links": [
-            {
-              "title": "Drill down",
-              "url": "/d/ton-blockchain?${datasource:queryparam}&${job:queryparam}&var-instance=${__field.labels.instance}&${__url_time_range}",
-              "targetBlank": false
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "percentChangeColorMode": "standard",
-        "showPercentChange": false,
-        "textMode": "value_and_name",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "topk(1, max by (job, instance) (ton_mempool_ext_messages{job=~\"$job\",instance=~\"$instance\"}))",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "editorMode": "code",
-          "range": false,
-          "instant": true,
-          "legendFormat": "{{instance}}"
-        }
-      ],
-      "pluginVersion": "12.0.0",
-      "transparent": false,
-      "description": "Pending external messages on the busiest node. A fleet sum scales with fleet size and can hide which node is actually falling behind. Green <1k, yellow >=1k, red >=5k. Growing = input exceeds chain capacity; see TON Blockchain -> External messages."
     },
     {
       "id": 3,
@@ -2631,7 +2530,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2698,7 +2597,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2765,7 +2664,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2883,6 +2782,89 @@
       "description": "Monitored fleet counts, not the protocol-wide validator set: selected targets currently in at least one masterchain group (mc), in at least one shardchain group (shard), and all targets exporting validator-group state (total). The mc/shard counts reflect group membership at this instant and can flap with group rotation on small nets \u2014 that is rotation, not node loss."
     },
     {
+      "id": 9,
+      "type": "stat",
+      "title": "Mempool backlog (worst node)",
+      "gridPos": {
+        "x": 6,
+        "y": 49,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1000
+              },
+              {
+                "color": "red",
+                "value": 5000
+              }
+            ]
+          },
+          "mappings": [],
+          "color": {
+            "mode": "thresholds"
+          },
+          "links": [
+            {
+              "title": "Drill down",
+              "url": "/d/ton-blockchain?${datasource:queryparam}&${job:queryparam}&var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(1, max by (job, instance) (ton_mempool_ext_messages{job=~\"$job\",instance=~\"$instance\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": false,
+          "instant": true,
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "pluginVersion": "12.0.0",
+      "transparent": false,
+      "description": "Pending external messages on the busiest node. A fleet sum scales with fleet size and can hide which node is actually falling behind. Green <1k, yellow >=1k, red >=5k. Growing = input exceeds chain capacity; see TON Blockchain -> External messages."
+    },
+    {
       "id": 28,
       "type": "stat",
       "title": "Applied external TPS (shard, synced)",
@@ -2925,7 +2907,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -2936,7 +2918,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "quantile(0.5, rate(ton_applied_ext_messages_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\"}[1m]) and on (job, instance) (abs(ton_masterchain_block_age_seconds{job=~\"$job\",instance=~\"$instance\"}) < 120) and on (job, instance) (clamp_min(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} - ton_shardclient_seqno{job=~\"$job\",instance=~\"$instance\"}, 0) <= 2))",
+          "expr": "quantile(0.5, rate(ton_applied_ext_messages_total{job=~\"$job\",chain=\"shard\"}[1m]) and on (job, instance) (abs(ton_masterchain_block_age_seconds{job=~\"$job\"}) < 120) and on (job, instance) (clamp_min(ton_masterchain_seqno{job=~\"$job\"} - ton_shardclient_seqno{job=~\"$job\"}, 0) <= 2))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3008,7 +2990,7 @@
           "values": false
         },
         "colorMode": "value",
-        "graphMode": "area",
+        "graphMode": "none",
         "justifyMode": "auto",
         "orientation": "auto",
         "percentChangeColorMode": "standard",
@@ -3204,7 +3186,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(clamp_min((max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"}) - max(ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"} offset 1m)) / 60, 0) and on () (count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\",instance=~\"$instance\"})) == count(max by (job, instance) (ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"})))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"-1\"}[$__rate_interval])))",
+          "expr": "(clamp_min((max(ton_masterchain_seqno{job=~\"$job\"}) - max(ton_masterchain_seqno{job=~\"$job\"} offset 1m)) / 60, 0) and on () (((count(max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"}) unless on (job, instance) max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"})) or vector(0)) == 0) and on () ((count(max by (job, instance) (ton_first_received_total{job=~\"$job\",workchain=\"-1\"}) unless on (job, instance) max by (job, instance) (ton_masterchain_seqno{job=~\"$job\"})) or vector(0)) == 0))) or quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"-1\"}[$__rate_interval])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3216,7 +3198,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (result) (rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"master\"}[$__rate_interval]))",
+          "expr": "sum by (result) (rate(ton_collated_blocks_total{job=~\"$job\",chain=\"master\"}[$__rate_interval]))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3228,7 +3210,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum by (result) (rate(ton_validated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"master\"}[$__rate_interval])) / scalar(clamp_min(count(max by (job, instance) (ton_validator_groups{job=~\"$job\",instance=~\"$instance\",chain=\"master\"} > 0)), 1))",
+          "expr": "sum by (result) (rate(ton_validated_blocks_total{job=~\"$job\",chain=\"master\"}[$__rate_interval])) / scalar(clamp_min(count(max by (job, instance) (ton_validator_groups{job=~\"$job\",chain=\"master\"} > 0)), 1))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3400,7 +3382,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",instance=~\"$instance\",workchain=\"0\"}[$__rate_interval])))",
+          "expr": "quantile(0.5, sum by (job, instance) (rate(ton_first_received_total{job=~\"$job\",workchain=\"0\"}[$__rate_interval])))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3412,7 +3394,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (result) (rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\"}[$__rate_interval]))",
+          "expr": "sum by (result) (rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\"}[$__rate_interval]))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3424,7 +3406,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum by (result) (rate(ton_validated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\"}[$__rate_interval])) / scalar(clamp_min(count(max by (job, instance) (ton_validator_groups{job=~\"$job\",instance=~\"$instance\",chain=\"shard\"} > 0)), 1))",
+          "expr": "sum by (result) (rate(ton_validated_blocks_total{job=~\"$job\",chain=\"shard\"}[$__rate_interval])) / scalar(clamp_min(count(max by (job, instance) (ton_validator_groups{job=~\"$job\",chain=\"shard\"} > 0)), 1))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3528,7 +3510,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum(rate(ton_block_processing_seconds_total{job=~\"$job\",instance=~\"$instance\",operation=\"collate\",chain=\"shard\",phase=\"total\",clock=\"elapsed\",result=\"ok\"}[5m])) - sum(rate(ton_block_processing_seconds_total{job=~\"$job\",instance=~\"$instance\",operation=\"collate\",chain=\"shard\",phase=\"wait_externals\",clock=\"elapsed\",result=\"ok\"}[5m]))) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"ok\"}[5m])) > 0) / ${slot_seconds:raw}",
+          "expr": "(sum(rate(ton_block_processing_seconds_total{job=~\"$job\",operation=\"collate\",chain=\"shard\",phase=\"total\",clock=\"elapsed\",result=\"ok\"}[5m])) - sum(rate(ton_block_processing_seconds_total{job=~\"$job\",operation=\"collate\",chain=\"shard\",phase=\"wait_externals\",clock=\"elapsed\",result=\"ok\"}[5m]))) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"ok\"}[5m])) > 0) / ${slot_seconds:raw}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3679,7 +3661,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"error\"}[5m])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\"}[5m])) > 0)",
+          "expr": "sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"error\"}[5m])) / (sum(rate(ton_collated_blocks_total{job=~\"$job\",chain=\"shard\"}[5m])) > 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3691,7 +3673,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(rate(ton_validated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\",result=\"error\"}[5m])) / (sum(rate(ton_validated_blocks_total{job=~\"$job\",instance=~\"$instance\",chain=\"shard\"}[5m])) > 0)",
+          "expr": "sum(rate(ton_validated_blocks_total{job=~\"$job\",chain=\"shard\",result=\"error\"}[5m])) / (sum(rate(ton_validated_blocks_total{job=~\"$job\",chain=\"shard\"}[5m])) > 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -3715,7 +3697,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "max((sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!~\"accepted|duplicate|reprioritized\"}[5m]))) / (sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!=\"duplicate\"}[5m])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!~\"accepted|duplicate|reprioritized\"}[5m]))) / (sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!=\"duplicate\"}[5m])) > 0))[$__range:])) ^ 0)",
+          "expr": "max((sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!~\"accepted|duplicate|reprioritized\"}[5m]))) / (sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!=\"duplicate\"}[5m])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!~\"accepted|duplicate|reprioritized\"}[5m]))) / (sum by (job, instance) (rate(ton_mempool_ext_admission_total{job=~\"$job\",instance=~\"$instance\",outcome!=\"duplicate\"}[5m])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4088,7 +4070,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4100,7 +4082,7 @@
         },
         {
           "refId": "B",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4112,7 +4094,7 @@
         },
         {
           "refId": "C",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4124,7 +4106,7 @@
         },
         {
           "refId": "D",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])) > 0) > 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])) > 0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4136,7 +4118,7 @@
         },
         {
           "refId": "E",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4148,7 +4130,7 @@
         },
         {
           "refId": "F",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4160,7 +4142,7 @@
         },
         {
           "refId": "ATTR",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time((((sum by (job, instance) (rate(ton_quic_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_quic_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4169,7 +4151,7 @@
         },
         {
           "refId": "ATTR2",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time((((sum by (job, instance) (rate(ton_quic_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_quic_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4178,7 +4160,7 @@
         },
         {
           "refId": "ATTR3",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time((((sum by (job, instance) (rate(ton_adnl_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_adnl_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4187,7 +4169,7 @@
         },
         {
           "refId": "ATTR4",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])) > 0) > 0) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])) > 0) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time((((sum by (job, instance) (rate(ton_adnl_query_failed_total{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_adnl_query_duration_seconds_count{job=~\"$job\",instance=~\"$instance\",tl!~\"dht\\\\..*\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4196,7 +4178,7 @@
         },
         {
           "refId": "ATTR5",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time((((sum by (job, instance) (rate(ton_rldp2_message_delivery_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_rldp2_message_delivery_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4205,7 +4187,7 @@
         },
         {
           "refId": "ATTR6",
-          "expr": "quantile(${agg}, (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0) * on () group_left(job, instance) (topk(1, max_over_time(((sum by (job, instance) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) / (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0) > 0)[$__range:])) ^ 0)",
+          "expr": "quantile(${agg}, ((sum by (job, instance) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0)) * on () group_left(job, instance) (topk(1, max_over_time((((sum by (job, instance) (rate(ton_rldp2_query_roundtrip_failed_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]))) or 0 * (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])))) / (sum by (job, instance) (rate(ton_rldp2_query_roundtrip_seconds_count{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval])) > 0))[$__range:] @ end())) ^ 0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -4215,7 +4197,7 @@
       ],
       "pluginVersion": "12.0.0",
       "transparent": false,
-      "description": "\u25be Each line is one node's failure share for that transport, collapsed across nodes by the Node aggregation switch \u2014 worst by default, so a single bad node is not diluted by the fleet, and the hidden \u21d2 row names it. Delivery ratios cover fire-and-forget messages whose confirmation never came; roundtrip ratios cover queries that errored or timed out. Inbound failures include explicit errors and abandoned answer promises; DHT is excluded because client-mode nodes intentionally reject inbound DHT requests. Every series carries a > 0 guard so flatlined-at-zero series (rldp2 on nets that don't use it, idle transports) don't clutter the legend \u2014 an empty panel means no transport failures at all, and at median or best the switch hides any transport most nodes never fail on. Steady small percentages are normal; steps are not. Aggregates all ton_scope values; ton-network filters by $scope, so numbers can differ. Hover attribution: the tooltip lists \"series \u21d2 node\" rows (hidden from the chart) naming, per series, the node that dominated the visible range \u2014 its maximum over the whole range, or its minimum where low is the bad direction. That is deliberately one stable owner for the range rather than a name flickering sample by sample, so under a median or p95 node aggregation the plotted value is that aggregate while the name stays the range-dominant node."
+      "description": "\u25be Each line is one node's failure share for that transport, collapsed across nodes by the Node aggregation switch \u2014 worst by default, so a single bad node is not diluted by the fleet, and the hidden \u21d2 row names it. Delivery ratios cover fire-and-forget messages whose confirmation never came; roundtrip ratios cover queries that errored or timed out. Inbound failures include explicit errors and abandoned answer promises; DHT is excluded because client-mode nodes intentionally reject inbound DHT requests. A node contributes a healthy zero when it has attempts but no failures, so median and p95 describe the whole active fleet rather than only failing nodes. A transport with no attempts renders No data. Steady small percentages are normal; steps are not. Aggregates all ton_scope values; ton-network filters by $scope, so numbers can differ. Hover attribution: the tooltip lists \"series \u21d2 node\" rows (hidden from the chart) naming, per series, the node that dominated the visible range \u2014 its maximum over the whole range, or its minimum where low is the bad direction. That is deliberately one stable owner for the range rather than a name flickering sample by sample, so under a median or p95 node aggregation the plotted value is that aggregate while the name stays the range-dominant node."
     },
     {
       "collapsed": true,
@@ -4371,7 +4353,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (type) (${agg}, sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:])) ^ 0) and on (type) topk(5, sum by (type) (increase(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
+              "expr": "quantile by (type) (${agg}, sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}))) * on (type) group_left(job, instance) (topk by (type) (1, max_over_time((sum by (type, job, instance) (rate(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__rate_interval]) / on (job, instance) group_left max by (job, instance) (ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"})))[$__range:] @ end())) ^ 0) and on (type) topk(5, sum by (type) (increase(ton_actor_busy_ticks_total{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()) / on (job, instance) group_left max by (job, instance) (last_over_time(ton_actor_ticks_per_second{job=~\"$job\",instance=~\"$instance\"}[$__range] @ end()))))",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4593,7 +4575,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval])))[$__range:])) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__range] @ end()))))",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval])))[$__range:] @ end())) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__range] @ end()))))",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4602,7 +4584,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval])))[$__range:])) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__range] @ end()))))",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__rate_interval])))[$__range:] @ end())) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"in\"}[$__range] @ end()))))",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4815,7 +4797,7 @@
             },
             {
               "refId": "ATTR",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval])))[$__range:])) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__range] @ end()))))",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval])))[$__range:] @ end())) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_adnl_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__range] @ end()))))",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"
@@ -4824,7 +4806,7 @@
             },
             {
               "refId": "ATTR2",
-              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval])))[$__range:])) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__range] @ end()))))",
+              "expr": "quantile by (tl) (${agg}, sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval]))) * on (tl) group_left(job, instance) (topk by (tl) (1, max_over_time((sum by (job, instance, tl) (rate(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__rate_interval])))[$__range:] @ end())) ^ 0) and on (tl) topk(5, max by (tl) (sum by (job, instance, tl) (increase(ton_quic_app_messages_total{job=~\"$job\",instance=~\"$instance\",direction=\"out\"}[$__range] @ end()))))",
               "datasource": {
                 "type": "prometheus",
                 "uid": "${datasource}"

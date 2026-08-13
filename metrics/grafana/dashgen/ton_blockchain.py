@@ -1,6 +1,8 @@
 """TON Blockchain: chain state, where block-production time goes, and external messages."""
 
 from .lib import (
+    JOB,
+    JOB_SEL,
     NODE,
     SEL,
     SLOT,
@@ -21,6 +23,7 @@ from .lib import (
     ratio,
     reference_line,
     row,
+    same_reporters,
     sel,
     series_style,
     slot_variable,
@@ -71,9 +74,10 @@ STORAGE_OPS = ("~check_signature_consensus|apply_block_to_state(_fast)?"
                "|rocksdb_commit_(write_batch|transaction)|fd_sync")
 
 
-def blocks(kind="collated", *, over=RATE, **labels):
-    """Blocks this fleet collated or validated for the selected chain."""
-    return f"rate(ton_{kind}_blocks_total{sel(**NODE, chain=CHAIN, **labels)}[{over}])"
+def blocks(kind="collated", *, over=RATE, node=False, **labels):
+    """Blocks collated or validated; chain truth uses every reporter unless `node` is set."""
+    reporters = NODE if node else JOB
+    return f"rate(ton_{kind}_blocks_total{sel(**reporters, chain=CHAIN, **labels)}[{over}])"
 
 
 def per_block(numerator, *, by=None, kind="collated", over=RATE, group_left=False):
@@ -82,7 +86,7 @@ def per_block(numerator, *, by=None, kind="collated", over=RATE, group_left=Fals
     `group_left` joins on `by` rather than matching label sets, for a numerator carrying labels
     (a phase, say) that the block count does not.
     """
-    made = summed(by, blocks(kind, over=over, result="ok"))
+    made = summed(by, blocks(kind, over=over, node=bool(by and "instance" in by), result="ok"))
     join = f" on ({by}) group_left ()" if group_left else ""
     return f"{numerator} /{join} ({made} > 0)"
 
@@ -93,15 +97,15 @@ def share_of_block(numerator, *, kind="collated"):
     return f"{numerator} / scalar(clamp_min({made}, 1e-9)) and on () ({made} > 0)"
 
 
-def phase_seconds(operation, **labels):
+def phase_seconds(operation, *, node=False, **labels):
     """The block-processing timer for one operation and phase of the selected chain."""
-    scope = sel(**NODE, operation=operation, chain=CHAIN, **labels)
+    scope = sel(**(NODE if node else JOB), operation=operation, chain=CHAIN, **labels)
     return f"ton_block_processing_seconds_total{scope}"
 
 
-def stage(operation, **labels):
+def stage(operation, *, node=False, **labels):
     """Seconds one phase of collating or validating spends per second, chain-wide."""
-    return f"rate({phase_seconds(operation, **labels)}[{RATE}])"
+    return f"rate({phase_seconds(operation, node=node, **labels)}[{RATE}])"
 
 
 def collated_seconds(clock, phase):
@@ -116,7 +120,7 @@ def phase_per_node(operation, phases, kind):
     decomposition kept per node, which is what answers "and on which node".
     """
     spent = summed("job, instance, phase",
-                   stage(operation, clock="real", result="ok", phase=phases))
+                   stage(operation, node=True, clock="real", result="ok", phase=phases))
     return per_block(spent, by="job, instance", kind=kind, group_left=True)
 
 
@@ -127,7 +131,9 @@ def clamped_gap(minuend, subtrahend):
 
 def error_share(kind, by=None):
     """Failed attempts over all attempts of one production stage."""
-    return ratio(summed(by, blocks(kind, result="error")), summed(by, blocks(kind)))
+    node = bool(by and "instance" in by)
+    return ratio(summed(by, blocks(kind, node=node, result="error")),
+                 summed(by, blocks(kind, node=node)))
 
 
 def rejections():
@@ -145,14 +151,15 @@ def evictions():
 def collating(by):
     """Collation seconds per block, with the wait for externals taken out."""
     def phase(name):
-        return summed(by, stage("collate", phase=name, clock="elapsed", result="ok"))
+        return summed(by, stage("collate", node=bool(by and "instance" in by),
+                                phase=name, clock="elapsed", result="ok"))
 
     return per_block(f"({phase('total')} - {phase('wait_externals')})", by=by)
 
 
 def collation_rate(metric):
     """A per-collation counter for the selected chain."""
-    return f"rate({metric}{sel(**NODE, chain=CHAIN)}[{RATE}])"
+    return f"rate({metric}{sel(**JOB, chain=CHAIN)}[{RATE}])"
 
 
 def by_source(metric):
@@ -167,31 +174,30 @@ def by_source(metric):
 
 def masterchain_rate(over):
     """Masterchain blocks/s: the seqno delta when every node reports arrivals, else their median."""
-    seqno = f"ton_masterchain_seqno{SEL}"
-    arrivals = f"ton_first_received_total{sel(**NODE, workchain='-1')}"
+    seqno = f"ton_masterchain_seqno{JOB_SEL}"
+    arrivals = f"ton_first_received_total{sel(**JOB, workchain='-1')}"
     delta = f"clamp_min((max({seqno}) - max({seqno} offset 1m)) / 60, 0)"
-    everyone_reports = (f"count(max by (job, instance) ({seqno}))"
-                        f" == count(max by (job, instance) ({arrivals}))")
+    everyone_reports = same_reporters(seqno, arrivals)
     median = f"quantile(0.5, sum by (job, instance) (rate({arrivals}[{over}])))"
     return f"({delta} and on () ({everyone_reports})) or {median}"
 
 
 def shard_rate(over):
     """Shardchain blocks/s as the median node's first-arrival rate."""
-    arrivals = f"ton_first_received_total{sel(**NODE, workchain='0')}"
+    arrivals = f"ton_first_received_total{sel(**JOB, workchain='0')}"
     return f"quantile(0.5, sum by (job, instance) (rate({arrivals}[{over}])))"
 
 
 def shard_collations(over):
     """Shard blocks this fleet collated successfully - the denominator of the two shard tiles."""
     return summed(None, f"rate(ton_collated_blocks_total"
-                        f"{sel(**NODE, chain='shard', result='ok')}[{over}])")
+                        f"{sel(**JOB, chain='shard', result='ok')}[{over}])")
 
 
 def collation_budget(over):
     """Collation seconds per produced block, minus waiting, as a share of the configured slot."""
     def phase(name):
-        spent = sel(**NODE, operation="collate", chain="shard", phase=name,
+        spent = sel(**JOB, operation="collate", chain="shard", phase=name,
                     clock="elapsed", result="ok")
         return summed(None, f"rate(ton_block_processing_seconds_total{spent}[{over}])")
 
@@ -201,23 +207,22 @@ def collation_budget(over):
 
 def discarded_share(over):
     """Candidates collated but never applied - trustworthy only while every node reports both."""
-    counted = f"ton_collated_blocks_total{sel(**NODE, chain='shard', result='ok')}"
-    arrivals = f"ton_first_received_total{sel(**NODE, workchain='0')}"
-    both_report = (f"count(max by (job, instance) ({counted}))"
-                   f" == count(max by (job, instance) ({arrivals}))")
+    counted = f"ton_collated_blocks_total{sel(**JOB, chain='shard', result='ok')}"
+    arrivals = f"ton_first_received_total{sel(**JOB, workchain='0')}"
+    both_report = same_reporters(counted, arrivals)
     return (f"clamp_min(1 - {shard_rate(over)} / {shard_collations(over)}, 0)"
             f" and on () ({shard_collations(over)} > 0) and on () ({both_report})")
 
 
 def synced_applied(over):
     """Applied externals per second, counting only nodes whose view of the chain is current."""
-    fresh = f"abs(ton_masterchain_block_age_seconds{SEL}) < 120"
-    caught_up = (f"clamp_min(ton_masterchain_seqno{SEL}"
-                 f" - ton_shardclient_seqno{SEL}, 0) <= 2")
+    fresh = f"abs(ton_masterchain_block_age_seconds{JOB_SEL}) < 120"
+    caught_up = (f"clamp_min(ton_masterchain_seqno{JOB_SEL}"
+                 f" - ton_shardclient_seqno{JOB_SEL}, 0) <= 2")
 
     def applied(chain):
         # the literal pins which guard applies; $chain empties the branch of the other one
-        return f"rate(ton_applied_ext_messages_total{sel(**NODE, chain=[chain, CHAIN])}[{over}])"
+        return f"rate(ton_applied_ext_messages_total{sel(**JOB, chain=[chain, CHAIN])}[{over}])"
 
     master = f"({applied('master')} and on (job, instance) ({fresh}))"
     shard = (f"({applied('shard')} and on (job, instance) ({fresh})"
@@ -235,13 +240,14 @@ def accepted(over):
 
 def collated_externals(over=RATE, **labels):
     """Externals a collation attempt offered, included or rejected."""
-    return f"rate(ton_collation_ext_messages_total{sel(**NODE, chain=CHAIN, **labels)}[{over}])"
+    return f"rate(ton_collation_ext_messages_total{sel(**JOB, chain=CHAIN, **labels)}[{over}])"
 
 
 def validation_total(clock):
     """One validator's seconds per validated block, on whichever validator is slowest."""
     by = "job, instance"
-    return per_block(summed(by, stage("validate", phase="total", clock=clock, result="ok")),
+    return per_block(summed(by, stage("validate", node=True, phase="total", clock=clock,
+                                     result="ok")),
                      by=by, kind="validated")
 
 
@@ -256,7 +262,8 @@ FLOW_STAGES = tuple(name for name in ROUND_STAGES if name != "collate")
 
 def stage_observations(suffix, by=None, **extra):
     """One side of the consensus stage histogram - its `sum` or its `count` - as a rate."""
-    counter = f"ton_consensus_stage_seconds_{suffix}{sel(**NODE, chain=CHAIN, **extra)}"
+    reporters = NODE if by and "instance" in by else JOB
+    counter = f"ton_consensus_stage_seconds_{suffix}{sel(**reporters, chain=CHAIN, **extra)}"
     return summed(by, f"rate({counter}[{RATE}])")
 
 
@@ -311,13 +318,13 @@ def round_stage_node_mean():
 
 def handoff_quantile(side, q):
     """A quantile of one side of the handoff, chain-wide."""
-    return histogram_quantile(q, f"ton_consensus_{side}_seconds", **NODE, chain=CHAIN)
+    return histogram_quantile(q, f"ton_consensus_{side}_seconds", **JOB, chain=CHAIN)
 
 
 def consensus_mean(family):
     """Seconds per observation of a chain-wide consensus duration histogram."""
     def part(name):
-        counter = f"ton_consensus_{family}_seconds_{name}{sel(**NODE, chain=CHAIN)}"
+        counter = f"ton_consensus_{family}_seconds_{name}{sel(**JOB, chain=CHAIN)}"
         return summed(None, f"rate({counter}[{RATE}])")
 
     return ratio(part("sum"), part("count"))
@@ -357,7 +364,7 @@ def round_outcomes():
     other chain, would silently pull the rate down as it joins. Only nodes actually observing
     rounds for this chain are averaged over.
     """
-    body = f"rate(ton_consensus_rounds_total{sel(**NODE, chain=CHAIN)}[{RATE}])"
+    body = f"rate(ton_consensus_rounds_total{sel(**JOB, chain=CHAIN)}[{RATE}])"
     taking_part = f"{summed('job, instance', body)} > 0"
     return summed("outcome", f"{summed('outcome, job, instance', body)}"
                              f" and on (job, instance) ({taking_part})", agg="avg")
@@ -408,6 +415,7 @@ ROWS = [
         plain_stat(
             "Masterchain block rate (of target)", f"({masterchain_rate('1m')}) * {SLOT}",
             id=1, scope="the whole chain", unit="percentunit", decimals=2, w=4,
+            query_scope="job",
             thresholds=of_target_bands(),
             description=(
                 "Canonical masterchain-head advance over the last minute, evaluated now: the "
@@ -452,8 +460,9 @@ ROWS = [
         plain_stat(
             "Shard block rate per shard (of target)",
             f"({shard_rate('1m')}) * {SLOT}"
-            f" / clamp_min(avg(avg_over_time(ton_active_shards{SEL}[1m])), 1)",
+            f" / clamp_min(avg(avg_over_time(ton_active_shards{JOB_SEL}[1m])), 1)",
             id=20, scope="the median node", unit="percentunit", decimals=0, w=4,
+            query_scope="job",
             thresholds=of_target_bands(),
             description=(
                 "Canonical shard blocks applied over the last minute, divided across the active "
@@ -469,6 +478,7 @@ ROWS = [
         plain_stat(
             "Shard collation budget", collation_budget("1m"),
             id=21, scope="every collator in the fleet", unit="percentunit", decimals=0, w=4,
+            query_scope="job",
             thresholds=thresholds(("yellow", 0.75), ("red", 1.0)),
             description=(
                 "Elapsed collation time per produced shard block over the last minute, evaluated "
@@ -485,6 +495,7 @@ ROWS = [
         plain_stat(
             "Shard candidates discarded (10m)", discarded_share("10m"),
             id=22, scope="the whole chain", unit="percentunit", decimals=0, w=4,
+            query_scope="job",
             thresholds=thresholds(("yellow", 0.15), ("red", 0.3)),
             description=(
                 "Fleet-wide 10-minute estimate of successfully collated shard candidates that did "
@@ -503,6 +514,7 @@ ROWS = [
             line("chain", masterchain_rate("1m")),
             line("configured target", f"vector(1 / {SLOT})"),
             scope="the whole chain", unit="ops", id=31, decimals=2,
+            query_scope="job",
             axis_label="blocks/s", legend=HISTORY_LEGEND,
             thresholds=thresholds(base="blue"), styles=[reference_line("configured target")],
             description=(
@@ -536,6 +548,7 @@ ROWS = [
         chain_timeseries(
             "Shardchain aggregate block rate — history", line("chain", shard_rate("1m")),
             scope="the median node", unit="ops", id=33, decimals=2,
+            query_scope="job",
             axis_label="blocks/s", legend=HISTORY_LEGEND, thresholds=thresholds(base="blue"),
             description=(
                 "Canonical shard blocks applied over a rolling one-minute window, aggregated "
@@ -564,6 +577,7 @@ ROWS = [
         chain_timeseries(
             "Shard collation budget — history", line("value", collation_budget("1m")),
             scope="every collator in the fleet", unit="percentunit", id=35, decimals=0,
+            query_scope="job",
             axis_label="slot budget", legend=HISTORY_LEGEND, color_mode="thresholds",
             thresholds=threshold_lines(0.75, 1),
             description=(
@@ -582,6 +596,7 @@ ROWS = [
         chain_timeseries(
             "Shard candidates discarded (10m) — history", line("value", discarded_share("10m")),
             scope="the whole chain", unit="percentunit", id=36, decimals=0,
+            query_scope="job",
             axis_label="discarded share", legend=HISTORY_LEGEND, color_mode="thresholds",
             thresholds=threshold_lines(0.15, 0.3),
             description=(
@@ -601,13 +616,14 @@ ROWS = [
             "Block flow (chain-wide) — ${chain:text}",
             line("node-applied (replica median)",
                  f"quantile(0.5, sum by (job, instance) (rate(ton_first_received_total"
-                 f"{sel(**NODE, workchain=CHAIN)}[{RATE}])))"),
+                 f"{sel(**JOB, workchain=CHAIN)}[{RATE}])))"),
             line("collated {{result}}", summed("result", blocks())),
             line("validated {{result}} / validator",
                  f"{summed('result', blocks('validated'))} / scalar(clamp_min(count("
                  f"max by (job, instance) (ton_validator_groups"
-                 f"{sel(**NODE, chain=CHAIN)} > 0)), 1))"),
-            scope="every selected node", unit="ops", id=5, h=9,
+                 f"{sel(**JOB, chain=CHAIN)} > 0)), 1))"),
+            scope="every reporter in the selected job", unit="ops", id=5, h=9,
+            query_scope="job",
             axis_label="blocks/s (events/s for validated)",
             styles=[series_style("node-applied (replica median)", color="blue"),
                     series_style("collated ok", color="green"),
@@ -662,6 +678,7 @@ ROWS = [
             line("any collator (chain)", collating(None)),
             line("slot budget", f"vector({SLOT})"),
             scope="each collator, and the fleet as one", unit="s", id=7, h=9, x=0, y=41,
+            query_scope="mixed",
             axis_label="seconds / block",
             styles=[reference_line("slot budget"),
                     series_style("any collator (chain)", width=2, fill=0, color="light-blue")],
@@ -696,6 +713,7 @@ ROWS = [
             line("collation finished (offset past slot start)", collate_finish_mean()),
             line("slot budget", f"vector({SLOT})"),
             scope="every collator in the fleet", unit="s", id=8, x=0, y=50, min=None,
+            query_scope="job",
             axis_label="seconds from slot start",
             legend=table_legend("lastNotNull", "max", sort=None, placement="right"),
             styles=[unstacked_total("in-slot elapsed", "dark-red"),
@@ -763,6 +781,7 @@ ROWS = [
             line("preliminary storage",
                  per_block(collated_seconds("real", "prelim_storage_stat"))),
             scope="every collator in the fleet", unit="s", id=37, x=12, y=50,
+            query_scope="job",
             axis_label="seconds / block",
             styles=[unstacked_total("transaction total", "dark-red"),
                     unstacked_total("preliminary storage", "light-blue", dash=(6, 4))],
@@ -819,6 +838,7 @@ ROWS = [
             line("gas / block",
                  per_block(summed(None, collation_rate("ton_collation_gas_total")))),
             scope="every collator in the fleet", unit="short", id=23, h=9, x=0, y=68,
+            query_scope="job",
             axis_label="per block",
             styles=[series_style("gas / block", axis="right", axis_label="gas / block")],
             description=(
@@ -837,6 +857,7 @@ ROWS = [
                  per_block(summed(None,
                                   collation_rate("ton_collation_collated_data_bytes_total")))),
             scope="every collator in the fleet", unit="bytes", id=24, h=9, x=12, y=68,
+            query_scope="job",
             axis_label="bytes / block",
             description=(
                 "Average serialized block and collated-data size for the selected chain. If "
@@ -875,6 +896,7 @@ ROWS = [
             line("collation finished (offset past slot start)", collate_finish_mean()),
             line("slot budget", f"vector({SLOT})"),
             scope="every node that observes the stage", unit="s", id=41, w=24, h=10,
+            query_scope="job",
             axis_label="seconds from slot start", min=None,
             # Unsorted: the legend reads in round order - the pre-roll below zero, then upward.
             legend=table_legend("lastNotNull", "max", sort=None, placement="right"),
@@ -952,6 +974,7 @@ ROWS = [
             line("head start p95", below_zero(handoff_quantile("slot_lead", 0.95))),
             line("slot budget", f"vector({SLOT})"),
             scope="every collator in the fleet", unit="s", id=42, h=9, min=None,
+            query_scope="job",
             axis_label="seconds",
             styles=[reference_line("slot budget"),
                     series_style("dead time (mean per handoff)", width=3, color="purple"),
@@ -988,6 +1011,7 @@ ROWS = [
             "Round outcomes /s — ${chain:text}",
             line("{{outcome}}", round_outcomes()),
             scope="the average reporting validator", unit="ops", id=43, h=9,
+            query_scope="job",
             axis_label="rounds/s",
             styles=[series_style("accepted", color="green"),
                     series_style("empty", color="orange"),
@@ -1053,6 +1077,7 @@ ROWS = [
         plain_stat(
             "Applied /s (synced) — ${chain:text}", synced_applied("1m"),
             id=26, scope="the median synced node", unit="ops", decimals=1, w=5,
+            query_scope="job",
             thresholds=thresholds(base="blue"),
             description=(
                 "External messages observed in applied blocks for the selected chain over the last "
@@ -1091,6 +1116,7 @@ ROWS = [
             f"{summed(None, collated_externals('10m', outcome='included', result='error'))}"
             f" / ({summed(None, collated_externals('10m', outcome='included'))} > 0)",
             id=29, scope="every collator in the fleet", unit="percentunit", decimals=0, w=5,
+            query_scope="job",
             thresholds=thresholds(("yellow", 0.15), ("red", 0.3)),
             description=(
                 "10-minute share of selected-chain external executions that occurred in failed "
@@ -1106,6 +1132,7 @@ ROWS = [
                  summed(None, collated_externals(outcome="included", result="ok"))),
             line("applied observation (synced median)", synced_applied(RATE)),
             scope="the mempool and collators of every selected node", unit="ops", id=10, h=9,
+            query_scope="mixed",
             axis_label="messages/s",
             styles=[series_style("accepted (per node avg)", color="blue"),
                     series_style("included in candidate (ok attempts)", color="yellow"),
@@ -1129,6 +1156,7 @@ ROWS = [
             line("collation: included in failed attempt",
                  f"{summed(None, collated_externals(outcome='included', result='error'))} > 0"),
             scope="every selected node", unit="ops", id=11, h=9, axis_label="messages/s",
+            query_scope="mixed",
             description=(
                 "Admission/storage outcomes are global per-node averages and respect Instance; "
                 "pool_full and address_full passed validation but were not stored locally. "
