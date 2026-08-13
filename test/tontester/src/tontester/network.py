@@ -316,10 +316,11 @@ class Network:
         install: Install,
         directory: Path,
         event_loop: asyncio.AbstractEventLoop | None = None,
+        port_base: int = 2000,
     ):
         self._install = install
         self._directory = directory.absolute()
-        self._port = 2000
+        self._port = port_base
         self._node_idx = 0
         self._status = _Status.INITED
 
@@ -593,6 +594,32 @@ class FullNode(Network.Node):
     def make_initial_validator(self):
         self._ensure_no_zerostate_yet()
         self._is_initial_validator = True
+
+    def make_collator(self) -> bytes:
+        """Turn the node into a dedicated collator node and return its collator ADNL id.
+
+        The node stops holding validator keys (so ValidatorManager reports is_validator()
+        false) and instead serves collation for the ADNL id returned here. Validators learn
+        about it through the on-chain validator registry, which they populate from the list
+        installed by ``set_collators_list``.
+        """
+        key, _ = self._new_keyring_key()
+        self._local_config.validators = []
+        self._local_config.adnl.append(ton_api.Engine_adnl(id=key.id, category=0))
+        self._local_config.collators.append(key.id)
+        return key.id
+
+    def set_collators_list(self, collators: Collection[bytes], *, disable_self_collate: bool):
+        """Pre-place the collators list the engine reads at startup (db_root/collators-list.json)."""
+        _write_model(
+            self._directory / "collators-list.json",
+            ton_api.Engine_validator_collatorsList(
+                collators=[
+                    ton_api.Engine_validator_collatorsList_collator(adnl_id=c) for c in collators
+                ],
+                disable_self_collate=disable_self_collate,
+            ),
+        )
 
     @property
     def is_initial_validator(self):

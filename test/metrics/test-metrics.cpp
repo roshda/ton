@@ -14,6 +14,7 @@
 #include "metrics/block-processing-metrics.h"
 #include "metrics/chain-metrics.h"
 #include "metrics/collectors.h"
+#include "metrics/consensus-metrics.h"
 #include "metrics/ext-message-pool-metrics.h"
 #include "metrics/tl-traffic-bucket.h"
 #include "metrics/well-known.h"
@@ -1022,6 +1023,124 @@ TEST(Metrics, BlockProcessingMetricsRenderEveryPhase) {
   }
 }
 
+TEST(Metrics, ConsensusRoundFoldsConsecutiveMarks) {
+  ConsensusMetrics metrics;
+  // collate 0.02, publish 0.003, validate_wait 0.001, validate 0.04, notarize_vote 0.002,
+  // notarize_cert 0.03, finalize_vote 0.002, finalize_cert 0.03, apply 0.01
+  metrics.observe_round(BlockChain::shard, {1.000, 1.020, 1.023, 1.024, 1.064, 1.066, 1.096, 1.098, 1.128, 1.138});
+
+  auto out = render(metrics, "ton");
+  ASSERT_TRUE(
+      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"collate\",le=\"0.025\"} 1.000000"));
+  ASSERT_TRUE(
+      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"collate\",le=\"0.01\"} 0.000000"));
+  ASSERT_TRUE(
+      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"validate\",le=\"0.05\"} 1.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_sum{chain=\"shard\",stage=\"apply\"} 0.010000"));
+  // Every stage of a complete round is observed exactly once, and only on its own chain.
+  ASSERT_EQ(9u, count_of(out, "ton_consensus_stage_seconds_count{chain=\"shard\",stage=\""));
+  ASSERT_EQ(9u, count_of(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\""));
+  ASSERT_EQ(0u, count_of(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"collate\"} 1.000000"));
+}
+
+TEST(Metrics, ConsensusRoundSkipsStagesWithoutBothMarks) {
+  ConsensusMetrics metrics;
+  // A validator that did not collate has no collate marks; this one also never voted to finalize.
+  metrics.observe_round(BlockChain::master,
+                        {std::nullopt, std::nullopt, 2.0, 2.001, 2.05, 2.051, 2.08, std::nullopt, std::nullopt, 2.2});
+
+  auto out = render(metrics, "ton");
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"collate\"} 0.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"publish\"} 0.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"validate\"} 1.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"notarize_cert\"} 1.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"finalize_vote\"} 0.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_count{chain=\"master\",stage=\"apply\"} 0.000000"));
+}
+
+TEST(Metrics, ConsensusMetricsClampAndMerge) {
+  ConsensusMetrics reported, total;
+  reported.observe_stage(BlockChain::shard, ConsensusStage::notarize_cert, -0.5);  // cert seen before our own vote
+  reported.observe_stage(BlockChain::shard, ConsensusStage::apply, 1e9);           // wall clock stepped mid-stage
+  reported.observe_slot_gap(BlockChain::shard, 1e9);
+  reported.observe_slot_gap(BlockChain::shard, 0.3);
+  reported.observe_slot_lead(BlockChain::shard, -0.2);              // wall clock stepped across the handoff
+  reported.observe_collate_finish_offset(BlockChain::shard, -0.8);  // finished before the slot began
+  reported.add_round(BlockChain::shard, ConsensusRoundOutcome::empty);
+  total += reported;
+  total += reported;
+
+  auto out = render(total, "ton");
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_sum{chain=\"shard\",stage=\"notarize_cert\"} 0.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_sum{chain=\"shard\",stage=\"apply\"} 7200.000000"));
+  ASSERT_TRUE(has_line(
+      out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"notarize_cert\",le=\"0.001\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_gap_seconds_bucket{chain=\"shard\",le=\"0.5\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_gap_seconds_sum{chain=\"shard\"} 7200.600000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_sum{chain=\"shard\"} 0.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_count{chain=\"shard\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_sum{chain=\"shard\"} 0.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_count{chain=\"shard\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_rounds_total{chain=\"shard\",outcome=\"empty\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_rounds_total{chain=\"master\",outcome=\"skipped\"} 0.000000"));
+}
+
+TEST(Metrics, ConsensusHandoffObservesBothSides) {
+  ConsensusMetrics metrics;
+  // A waiting handoff: 0.4 s of dead time after the accept, so no head start. Then a pipelined one:
+  // the next slot had been collating for 0.25 s when the parent was accepted, so no dead time. Both
+  // handoffs land in both families, and the mean signed handoff is 0.4 / 2 - 0.25 / 2 = 0.075 s.
+  metrics.observe_slot_gap(BlockChain::master, 0.4);
+  metrics.observe_slot_lead(BlockChain::master, 0.0);
+  metrics.observe_slot_gap(BlockChain::master, 0.0);
+  metrics.observe_slot_lead(BlockChain::master, 0.25);
+
+  auto out = render(metrics, "ton");
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_gap_seconds_count{chain=\"master\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_count{chain=\"master\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_gap_seconds_sum{chain=\"master\"} 0.400000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_sum{chain=\"master\"} 0.250000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_bucket{chain=\"master\",le=\"0.25\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_bucket{chain=\"master\",le=\"0.1\"} 1.000000"));
+  // The other chain still emits both families, all zeros.
+  ASSERT_TRUE(has_line(out, "ton_consensus_slot_lead_seconds_count{chain=\"shard\"} 0.000000"));
+}
+
+TEST(Metrics, ConsensusCollateFinishOffsetIsMeasuredFromTheSlotStart) {
+  ConsensusMetrics metrics;
+  // A shard collation is launched a slot early, so on an idle chain it finishes before the slot it
+  // targets even starts: zero work past the slot start, which is what an all-zero histogram means.
+  metrics.observe_collate_finish_offset(BlockChain::shard, -0.9);
+  metrics.observe_collate_finish_offset(BlockChain::shard, 0.0);
+  // Under load it overruns instead, and the mean finish lands 0.3 / 3 = 0.1 s past the slot start.
+  metrics.observe_collate_finish_offset(BlockChain::shard, 0.3);
+  // The masterchain launches at the slot start itself, so its offset is the whole collation.
+  metrics.observe_collate_finish_offset(BlockChain::master, 0.12);
+
+  auto out = render(metrics, "ton");
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_count{chain=\"shard\"} 3.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_sum{chain=\"shard\"} 0.300000"));
+  ASSERT_TRUE(
+      has_line(out, "ton_consensus_collate_finish_offset_seconds_bucket{chain=\"shard\",le=\"0.001\"} 2.000000"));
+  ASSERT_TRUE(
+      has_line(out, "ton_consensus_collate_finish_offset_seconds_bucket{chain=\"shard\",le=\"0.25\"} 2.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_bucket{chain=\"shard\",le=\"0.5\"} 3.000000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_sum{chain=\"master\"} 0.120000"));
+  ASSERT_TRUE(has_line(out, "ton_consensus_collate_finish_offset_seconds_count{chain=\"master\"} 1.000000"));
+}
+
+TEST(MetricsGolden, Consensus) {
+  // ValidatorManagerImpl::collect_chain_metrics
+  ASSERT_EQ(families({
+                "ton_consensus_stage_seconds histogram",
+                "ton_consensus_slot_gap_seconds histogram",
+                "ton_consensus_slot_lead_seconds histogram",
+                "ton_consensus_collate_finish_offset_seconds histogram",
+                "ton_consensus_rounds counter",
+            }),
+            emitted_families([](Context ctx) { ctx.collect(ConsensusMetrics{}); }));
+}
+
 TEST(Metrics, ExtMessagePoolSnapshotRendersEachFamily) {
   ExtMessagePoolSnapshot snapshot{
       .pending_ext_messages = 3,
@@ -1114,7 +1233,7 @@ TEST(Metrics, ActorCollectorIncludesLiveBusyTimeAndOmitsOwnLiveness) {
   });
 
   ASSERT_TRUE(has_line(during, "ton_actor_scheduler_workers_active{scheduler=\"0\"} 0.000000"));
-  ASSERT_TRUE(has_line(during, "ton_actor_scheduler_current_execute_seconds{scheduler=\"0\"} 0.000000"));
+  ASSERT_TRUE(has_line(during, "ton_actor_scheduler_current_execute_seconds{scheduler=\"0\",actor=\"\"} 0.000000"));
   ASSERT_TRUE(during.find("ton_actor_worker_busy_ticks_total{worker=\"io\"} 0.000000\n") == std::string::npos);
   ASSERT_TRUE(during.find("ton_actor_worker_busy_ticks_total{worker=\"io\"} ") != std::string::npos);
   ASSERT_TRUE(after.find("ton_actor_worker_busy_ticks_total{worker=\"io\"} 0.000000\n") == std::string::npos);
@@ -1133,7 +1252,7 @@ TEST(Metrics, ActorCollectorIncludesLiveBusyTimeAndOmitsOwnLiveness) {
   ASSERT_TRUE(has_line(after, "ton_actor_scheduler_local_queue_length{scheduler=\"0\"} 0.000000"));
   ASSERT_TRUE(after.find("worker=\"other\"") == std::string::npos);
   ASSERT_EQ(1u, count_of(during, "ton_actor_scheduler_workers_active{scheduler=\"0\"}"));
-  ASSERT_EQ(1u, count_of(during, "ton_actor_scheduler_current_execute_seconds{scheduler=\"0\"}"));
+  ASSERT_EQ(1u, count_of(during, "ton_actor_scheduler_current_execute_seconds{scheduler=\"0\""));
 
   scheduler.stop();
   ASSERT_TRUE(!scheduler.run(0));

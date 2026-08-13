@@ -1,0 +1,16 @@
+# DEPLOYMENT-OWNED. Every other file here is canonical and ships unchanged; this one carries the
+# constants only the deployment knows, so the rules that need them can join instead of hard-coding
+# a network's configuration.
+#
+# ton:slot_seconds is the expected production slot of the blockchain this Prometheus scrapes —
+# the alert-side equivalent of the dashboards' "Slot (s)" textbox, which alert expressions cannot
+# read. Set it from the chain configuration: 0.4 for the local/private nets these dashboards were
+# developed against. Consumers join with `on () group_left ()`, so a single unlabelled series is
+# required; if this file is not loaded, the two rules that use it simply never fire.
+
+groups:
+  - name: ton.deployment
+    interval: 15s
+    rules:
+      - record: ton:slot_seconds
+        expr: vector(0.4)

@@ -42,23 +42,24 @@ Id::Id(WorkchainId workchain, ShardId shard, td::uint32 cc_seqno, std::optional<
     , slots_per_leader_window_(slots_per_leader_window) {
 }
 
-std::unique_ptr<CollateStarted> CollateStarted::create(td::uint32 slot) {
-  return std::unique_ptr<CollateStarted>(new CollateStarted(slot));
+std::unique_ptr<CollateStarted> CollateStarted::create(td::uint32 slot, double slot_start) {
+  return std::unique_ptr<CollateStarted>(new CollateStarted(slot, slot_start));
 }
 
 tl::EventRef CollateStarted::to_tl() const {
-  return create_tl_object<tl::collateStarted>(target_slot_);
+  return create_tl_object<tl::collateStarted>(target_slot_, slot_start_);
 }
 
 std::string CollateStarted::to_string() const {
-  return PSTRING() << "CollateStarted{target_slot=" << target_slot_ << "}";
+  return PSTRING() << "CollateStarted{target_slot=" << target_slot_ << ", slot_start=" << slot_start_ << "}";
 }
 
 void CollateStarted::collect_to(MetricCollector& collector) const {
   collector.collect_collate_started(*this);
 }
 
-CollateStarted::CollateStarted(td::uint32 target_slot) : target_slot_(target_slot) {
+CollateStarted::CollateStarted(td::uint32 target_slot, double slot_start)
+    : target_slot_(target_slot), slot_start_(slot_start) {
 }
 
 std::unique_ptr<CollateFinished> CollateFinished::create(td::uint32 slot, CandidateId id) {

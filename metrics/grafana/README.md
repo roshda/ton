@@ -12,6 +12,19 @@ standard `instance` target label, and every dashboard starts with a `datasource`
 selects a Prometheus datasource by plugin type. Datasource URLs, credentials, and scrape-label
 customization belong in the deployment's Prometheus/Grafana provisioning, not in copied JSON.
 
+**One job is one network.** The `job` selector is deliberately single-select with no **All**: every
+board reads chain-level series — masterchain head, block rates, collation budget — that are only
+meaningful within one network, so a selection spanning two jobs would merge mainnet and testnet into
+one chain that does not exist. Compare networks in two browser tabs, not in one panel. The
+`instance` selector is the multi-select one, and it filters nodes *inside* the selected job.
+
+**Attribution rows name the range owner.** Wherever a panel collapses nodes it hides a `⇒ node` row
+beside each series, and that row names the node that dominated the *visible range* — the maximum
+over the whole range, or the minimum where low is the bad direction. That is deliberate: one stable
+owner per range rather than a name that flickers from sample to sample. It also means that under
+`$agg` = median or p95 the plotted value is that aggregate while the name stays the range-dominant
+node; read the name as "who this series is about", not as "who produced this exact point".
+
 Set the Prometheus datasource's minimum interval to the real scrape interval. In provisioning, the
 setting belongs under `jsonData`; for a 5-second scrape:
 
@@ -62,6 +75,15 @@ drill-downs are collapsed until needed. RLDP2 bulk-transfer latency and outcomes
 collapsed row instead of sharing a scale with low-latency ADNL/QUIC. Multi-series charts use at most
 two columns so their legends remain readable on a 1280 px viewport.
 
+`Node aggregation` drives every per-node transport panel here — failure and loss ratios, drops by
+tier and reason, the two failure drill-downs, handshake attempts and completion, app payload,
+datagrams per syscall, wire/app overhead, RLDP2 transfer failures. Each is computed per (node,
+scope) and then collapsed, so worst (the default) is the old fixed reading and median or p95 tells
+you whether a number is one node's problem or everyone's. Two of them read the other way — handshake
+completion and datagrams per syscall, where high is good — so there "worst" is the fleet minimum;
+the panels say so. **QUIC RTT across nodes** deliberately carries no `▾`: it already draws p50, p95
+and max at once, which is the whole distribution the switch would otherwise pick one point of.
+
 The **QUIC peer class** selector is global to peer-attributable QUIC app traffic and drops, query
 roundtrips, message delivery, and ready paths. The one exception is the wire/app overhead ratio: its
 app denominator remains all-peers so it matches the unsplit wire numerator. **All** compares trusted
@@ -82,8 +104,12 @@ validators, shardchain validators, and unique validator targets in the selected 
 and shardchain activity use separate panels. A collapsed quick-attribution row provides incident
 pointers; full network, broadcast, and performance attribution stays in the detail dashboards.
 Blockchain timing, split-reason, and external-message drill-downs live in `ton-blockchain.json`;
-Overview keeps only their incident-entry signals. The durable TON job-regex textbox (default `ton`)
-scopes every query. The `instance` selector scopes node-local views and reachability; chain-wide
+Overview keeps only their incident-entry signals. The single-select `job` picker scopes every query
+to one network. `Node aggregation` switches the per-node panels that carry a `▾` — actor handler
+load, the two top-traffic charts, and transport failure ratios — between worst, p95, median, and
+best across the nodes exposing each series; the stat tiles stay fixed-worst because that is their
+whole semantics, and chain-scope panels have no node to pick. The `instance` selector scopes
+node-local views and reachability; chain-wide
 activity, production, and collation signals deliberately ignore it so rotating collators remain
 complete. Its choices come from Prometheus's `up` inventory so down targets remain visible. Actor
 panels need builds that expose the `ton_actor_*` metric families. Set **Slot (s)** from the selected
@@ -124,6 +150,23 @@ transaction-storage, RocksDB commit, and file-sync counters visible without top-
 deployment input used by target guides and budget ratios; block rate itself always comes from chain
 state and is never normalized by that input.
 
+The consensus-round row goes below block granularity: the stacked stages say whether a slot's time
+went to collating, publishing, waiting for a certificate, voting, or applying, the per-node stage
+panel beside them says on *which* node each of those steps was slow, and slot handoff dead time says
+how much of the slot went nowhere at all — the gap between accepting one block and starting the next
+collation, with pipelined handoffs counted as an explicit zero. Stages are attribution, not a
+partition of the slot: each is observed only by the nodes holding both of its timestamps, so
+`collate` and `publish` come from that slot's collator alone, and only accepted rounds are folded.
+Round outcomes add the empty-block and skipped-slot halves of the same handoff signature, averaged
+over the validators that actually observed rounds so a non-participating node cannot dilute them.
+
+The same chain-scope/per-node pairing runs through block production: the stacked collation pipeline
+and the validation phase lines are the fleet's decomposition of a block, and the two `▾` "phases by
+node" panels beside them are the same decomposition kept per node — which collator, and which
+validator, is slow in which phase. Collation is sparse by construction (one node holds each slot);
+validation is dense (every validator validates every block), so the spread between worst and median
+means more there.
+
 The block-propagation row compares each semantic source with the applied-block rate. First-arrival
 share identifies the source that usually wins the same-block race; source coverage shows which
 other paths arrive for those blocks. Both ratios are calculated per node and then averaged, so the
@@ -153,6 +196,30 @@ TSC buckets rather than a wall-clock call.
 Panel semantics live in each panel's description (the (i) icon), sourced from
 `metrics/METRICS.md`.
 
+## dashgen — the dashboards are generated
+
+The four dashboard JSONs are build artifacts. The source of truth is
+`metrics/grafana/dashgen/`: one module per board (`ton_overview.py`, `ton_blockchain.py`,
+`ton_network.py`, `ton_actors.py`) describes each dashboard as rows of archetype calls
+(`worst_node_stat`, `fleet_timeseries`, `agg_timeseries`, `chain_timeseries`, ...) and is the only
+file meant to be read while editing a dashboard. `lib/` is the vocabulary those calls are written
+in: `lib/conventions.py` implements each house pattern exactly once (named worst-node tiles with
+drill links, the `\u25be`/`$agg` node-aggregation switch, the hidden attribution rows that name the
+node behind a collapsed series, threshold bands, the nav links bar) and `lib/core.py` holds the
+Grafana JSON primitives. A convention is impossible to forget because the vocabulary emits it;
+a panel cannot ship without a description because `panel()` rejects an empty one; a series that
+collapses the fleet carries its `class \u21d2 node` attribution row because `fleet_timeseries` adds it.
+
+```sh
+python3 -m metrics.grafana.dashgen.build build   # regenerate metrics/grafana/dashboards/*.json
+python3 -m metrics.grafana.dashgen.build check   # verify committed JSON == regenerated; exit 1 on drift
+```
+
+Workflow: edit the board (or the convention), run `build`, review the JSON diff, commit both.
+Never edit the JSON by hand — `check` is the CI gate that catches it. When a pattern needs to
+appear on one more panel, it is one more archetype call in the board; when a pattern changes,
+it changes in `lib/conventions.py` for every panel at once.
+
 ## Static validation
 
 Run this after editing a dashboard:
@@ -176,3 +243,18 @@ done
 ```
 
 The check deliberately rejects hard-coded Prometheus UIDs in panels and query variables.
+
+The alerting side of the same surface has its own gates; run them together:
+
+```sh
+python3 ../prometheus/generate_rules.py --check
+promtool check rules ../prometheus/rules/*.yml
+promtool test rules ../prometheus/tests/ton-alerts.test.yml
+```
+
+Every board carries a `Firing alerts` annotation querying
+`ALERTS{alertstate="firing", job=~"$job"}`, emitted for all four by `dashgen/lib/core.py`, so the
+rules in `metrics/prometheus/` paint onto the panels. ton-overview's triage conditions are the
+source the paging rules in `ton-triage-alerts.yml` are generated from, which is what the first gate
+checks; for the rest, thresholds are shared between panel colours and alert expressions and
+`metrics/prometheus/README.md` holds the table both sides are kept in sync against.

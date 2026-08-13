@@ -137,6 +137,11 @@ struct Db {
   static void register_in(td::actor::Runtime&);
 };
 
+// Folds this group's trace events into consensus stage histograms for the manager's exporter.
+struct MetricReporter {
+  static void register_in(td::actor::Runtime&);
+};
+
 struct DefaultCollatorSchedule {
   static void provide_for(td::actor::Runtime&);
 };

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.0-or-later
  */
 
+#include "bus.h"
 #include "stats.h"
 
 namespace ton::validator::consensus::simplex::stats {
@@ -57,16 +58,20 @@ bool Flow::is_normal() const {
   return true;
 }
 
-MetricCollector::MetricCollector(ValidatorSessionId session_id, PublicKeyHash self_id,
-                                 std::unique_ptr<ton::stats::Recorder> recorder)
-    : session_id_(session_id), self_id_(self_id), recorder_(std::move(recorder)) {
+MetricCollector::MetricCollector(metrics::BlockChain chain) : chain_(chain) {
 }
 
 void MetricCollector::collect_collate_started(const consensus::stats::CollateStarted& event) {
   if (event.target_slot() < first_non_accepted_slot_) {
     return;
   }
-  collate_started_by_slot_[event.target_slot()] = event.ts();
+  collate_started_by_slot_[event.target_slot()] = Collation{event.ts(), event.slot_start()};
+  last_collate_started_ = CollateStart{event.target_slot(), event.ts()};
+  // The handoff, seen from the waiting side: we could not start before the parent was accepted.
+  if (last_accepted_ && event.target_slot() == first_non_accepted_slot_) {
+    metrics_.observe_slot_gap(chain_, event.ts() - *last_accepted_);
+    metrics_.observe_slot_lead(chain_, 0.0);  // started after the accept: no head start
+  }
 }
 
 void MetricCollector::collect_collate_finished(const consensus::stats::CollateFinished& event) {
@@ -78,7 +83,10 @@ void MetricCollector::collect_collate_finished(const consensus::stats::CollateFi
 
   auto it = collate_started_by_slot_.find(event.target_slot());
   if (it != collate_started_by_slot_.end()) {
-    flow.collate_started = it->second;
+    flow.collate_started = it->second.started;
+    // How far past its own slot start this collation finished: the moment the slot-anchored stacks
+    // draw their work against. A collation launched a slot early usually beats it and observes 0.
+    metrics_.observe_collate_finish_offset(chain_, event.ts() - it->second.slot_start);
     collate_started_by_slot_.erase(it);
   }
 }
@@ -111,9 +119,16 @@ void MetricCollector::collect_block_accepted(const consensus::stats::BlockAccept
   if (event.id().slot < first_non_accepted_slot_) {
     return;
   }
-  flows_[event.id()].manager_accepted = event.ts();
+  auto& accepted = flows_[event.id()];
+  accepted.manager_accepted = event.ts();
+  fold(accepted);
 
+  last_accepted_ = event.ts();
   first_non_accepted_slot_ = event.id().slot + 1;
+  if (last_collate_started_ && last_collate_started_->slot >= first_non_accepted_slot_) {
+    metrics_.observe_slot_gap(chain_, 0.0);  // collating ahead of the accept: no dead time
+    metrics_.observe_slot_lead(chain_, event.ts() - last_collate_started_->ts);
+  }
 
   while (!flows_.empty()) {
     auto it = flows_.begin();
@@ -159,6 +174,9 @@ void MetricCollector::collect_cert_observed(const CertObserved& event) {
   std::visit(
       [&]<typename T>(const T& v) {
         if constexpr (std::is_same_v<T, SkipVote>) {
+          if (v.slot >= first_non_accepted_slot_) {
+            metrics_.add_round(chain_, metrics::ConsensusRoundOutcome::skipped);
+          }
           return;
         } else {
           if (v.id.slot < first_non_accepted_slot_) {
@@ -176,4 +194,71 @@ void MetricCollector::collect_cert_observed(const CertObserved& event) {
       event.vote().vote);
 }
 
+// The marks are listed in metrics::ConsensusStage order: stage i spans marks i and i + 1.
+void MetricCollector::fold(const Flow& flow) {
+  metrics_.observe_round(
+      chain_, {flow.collate_started, flow.collate_finished, flow.candidate_received, flow.validation_started,
+               flow.validation_finished, flow.notarize_voted, flow.notarize_cert_observed, flow.finalize_voted,
+               flow.finalize_cert_observed, flow.manager_accepted});
+  bool is_empty = flow.candidate_received && !flow.block_id;
+  metrics_.add_round(chain_,
+                     is_empty ? metrics::ConsensusRoundOutcome::empty : metrics::ConsensusRoundOutcome::accepted);
+}
+
 }  // namespace ton::validator::consensus::simplex::stats
+
+namespace ton::validator::consensus::simplex {
+
+namespace {
+
+class MetricReporterImpl : public td::actor::SpawnsWith<Bus>, public td::actor::ConnectsTo<Bus> {
+ public:
+  TON_RUNTIME_DEFINE_EVENT_HANDLER();
+
+  void start_up() override {
+    const auto& bus = *owning_bus();
+    manager_ = bus.manager;
+    collector_.emplace(bus.shard.is_masterchain() ? metrics::BlockChain::master : metrics::BlockChain::shard);
+  }
+
+  template <>
+  void handle(BusHandle, std::shared_ptr<const StopRequested>) {
+    stop();
+  }
+
+  template <>
+  void handle(BusHandle, std::shared_ptr<const TraceEvent> event) {
+    using Base = consensus::stats::CollectibleEvent<consensus::stats::MetricCollector>;
+    using Own = consensus::stats::CollectibleEvent<stats::MetricCollector>;
+    if (auto* collectible = dynamic_cast<const Base*>(event->event.get())) {
+      collectible->collect_to(*collector_);
+    } else if (auto* collectible = dynamic_cast<const Own*>(event->event.get())) {
+      collectible->collect_to(*collector_);
+    }
+    alarm_timestamp().relax(td::Timestamp::in(1.0));
+  }
+
+  void alarm() override {
+    flush();
+  }
+
+  void tear_down() override {
+    flush();
+  }
+
+ private:
+  void flush() {
+    td::actor::send_closure(manager_, &ManagerFacade::report_consensus_metrics, collector_->take_metrics());
+  }
+
+  td::actor::ActorId<ManagerFacade> manager_;
+  std::optional<stats::MetricCollector> collector_;
+};
+
+}  // namespace
+
+void MetricReporter::register_in(td::actor::Runtime& runtime) {
+  runtime.register_actor<MetricReporterImpl>("MetricReporter");
+}
+
+}  // namespace ton::validator::consensus::simplex

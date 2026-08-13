@@ -7,6 +7,7 @@
 
 #include "common/stats.h"
 #include "consensus/stats.h"
+#include "metrics/consensus-metrics.h"
 
 #include "votes.h"
 
@@ -76,7 +77,7 @@ struct Flow {
 
 class MetricCollector final : public consensus::stats::MetricCollector {
  public:
-  MetricCollector(ValidatorSessionId session_id, PublicKeyHash self_id, std::unique_ptr<ton::stats::Recorder> recorder);
+  explicit MetricCollector(metrics::BlockChain chain);
 
   void collect_collate_started(const consensus::stats::CollateStarted& event) override;
   void collect_collate_finished(const consensus::stats::CollateFinished& event) override;
@@ -88,15 +89,33 @@ class MetricCollector final : public consensus::stats::MetricCollector {
   void collect_voted(const Voted& event);
   void collect_cert_observed(const CertObserved& event);
 
+  metrics::ConsensusMetrics take_metrics() {
+    return std::exchange(metrics_, {});
+  }
+
  private:
-  ValidatorSessionId session_id_;
-  PublicKeyHash self_id_;
+  struct CollateStart {
+    td::uint32 slot;
+    double ts;
+  };
+
+  // A launched collation, awaiting its CollateFinished: when it started and when its slot does.
+  struct Collation {
+    double started;
+    double slot_start;
+  };
+
+  void fold(const Flow& flow);
+
+  metrics::BlockChain chain_;
 
   std::map<CandidateId, Flow> flows_;
-  std::map<td::uint32, double> collate_started_by_slot_;
+  std::map<td::uint32, Collation> collate_started_by_slot_;
   td::uint32 first_non_accepted_slot_ = 0;
+  std::optional<double> last_accepted_;
+  std::optional<CollateStart> last_collate_started_;
 
-  std::unique_ptr<ton::stats::Recorder> recorder_;
+  metrics::ConsensusMetrics metrics_;
 };
 
 }  // namespace ton::validator::consensus::simplex::stats

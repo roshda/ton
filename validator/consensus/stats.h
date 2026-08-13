@@ -62,7 +62,10 @@ class Id : public Event {
 
 class CollateStarted : public CollectibleEvent<MetricCollector> {
  public:
-  static std::unique_ptr<CollateStarted> create(td::uint32 slot);
+  // slot_start is the unix time the target slot begins at, on the same clock as ts(): for a shard
+  // it is the collation's wait-for-externals deadline, on the masterchain there is none and it is
+  // the moment collation is launched (window-producer.cpp uses start_collate_before = 0 there).
+  static std::unique_ptr<CollateStarted> create(td::uint32 slot, double slot_start);
 
   tl::EventRef to_tl() const override;
   std::string to_string() const override;
@@ -71,11 +74,15 @@ class CollateStarted : public CollectibleEvent<MetricCollector> {
   td::uint32 target_slot() const {
     return target_slot_;
   }
+  double slot_start() const {
+    return slot_start_;
+  }
 
  private:
-  CollateStarted(td::uint32 target_slot);
+  CollateStarted(td::uint32 target_slot, double slot_start);
 
   td::uint32 target_slot_;
+  double slot_start_;
 };
 
 class CollateFinished : public CollectibleEvent<MetricCollector> {

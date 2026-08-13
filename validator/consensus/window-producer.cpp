@@ -55,7 +55,7 @@ td::actor::Task<> produce_window(BusHandle bus_handle, ProduceWindowContext ctx)
       }
       block_generation =
           td::actor::ask(bus.manager, &ManagerFacade::collate_block, std::move(params), ctx.cancellation_token);
-      bus_handle.publish<TraceEvent>(stats::CollateStarted::create(slot));
+      bus_handle.publish<TraceEvent>(stats::CollateStarted::create(slot, slot_start.at_unix()));
     }
     co_await td::actor::coro_sleep(slot_start);
 

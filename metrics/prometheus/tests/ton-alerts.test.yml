@@ -1,0 +1,312 @@
+# promtool test rules tests/ton-alerts.test.yml
+#
+# One test per piece of semantics that is easy to get wrong, not one test per rule: the min-over-
+# fleet stall reading, the two-arm exporter-health handoff, sustained-versus-blip rates, the for:
+# clause that makes a point-sample gauge alertable, growth instead of level, absence as a signal,
+# the two-transport union, and the deployment-constant join. Recording rules are loaded first so
+# the alerts under test read the same recorded series they will read in production.
+#
+# Both alert files load, because several of these semantics span them: TonMasterchainStalled is
+# generated from the triage registry while TonNodeBehindChain, the node-scoped alert it must not
+# be confused with, is hand-written. An expectation here that fails after a registry edit is the
+# gate working - regenerate with metrics/prometheus/generate_rules.py and read the new numbers.
+
+rule_files:
+  - ../rules/ton-deployment.yml
+  - ../rules/ton-recording.yml
+  - ../rules/ton-alerts.yml
+  - ../rules/ton-triage-alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    name: one lagging node is a node problem, not a chain stall
+    input_series:
+      - series: 'ton_masterchain_block_age_seconds{job="ton",instance="fresh-a"}'
+        values: "3+0x80"
+      - series: 'ton_masterchain_block_age_seconds{job="ton",instance="fresh-b"}'
+        values: "5+0x80"
+      - series: 'ton_masterchain_block_age_seconds{job="ton",instance="laggard"}'
+        values: "600+0x80"
+    alert_rule_test:
+      # the panels' max() would read 600 s here; min() correctly says the chain is fine
+      - eval_time: 10m
+        alertname: TonMasterchainStalled
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: TonNodeBehindChain
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ton
+              instance: laggard
+            exp_annotations:
+              summary: laggard lags the masterchain while the chain is healthy
+              description: >-
+                laggard is 10m 0s behind while some node in ton is within 30 s, so this is sync or
+                propagation on this node, not a chain stall. Check its shard-client lag, its peers,
+                and its block-download sources.
+
+  - interval: 15s
+    name: a fleet-wide stall fires the chain alert and no per-node one
+    input_series:
+      - series: 'ton_masterchain_block_age_seconds{job="ton",instance="a"}'
+        values: "600+0x80"
+      - series: 'ton_masterchain_block_age_seconds{job="ton",instance="b"}'
+        values: "900+0x80"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TonMasterchainStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ton
+            exp_annotations:
+              summary: >-
+                ton - chain stalled, now 600 (> 120)
+              description: >-
+                Triage condition `chain_stalled` has held > 120 for 2m. Aggregated per job over
+                every node scraped for ton: the chain's reading, not one reporter's. TON
+                Overview -> Triage shows who is breaching and since when; the threshold itself
+                lives in TRIAGE_CONDITIONS (metrics/grafana/dashgen/ton_overview.py), which this
+                rule is generated from.
+      # nobody is "behind while the chain is healthy" when the chain itself has stopped
+      - eval_time: 10m
+        alertname: TonNodeBehindChain
+        exp_alerts: []
+
+  - interval: 15s
+    name: exporter staleness hands off to up==0 when the target stops answering
+    input_series:
+      # answers scrapes until t=600, then stops answering entirely
+      - series: 'up{job="ton",instance="wedged"}'
+        values: "1+0x40 0+0x60"
+      # collection advances until t=300, then the gather loop wedges; last sample at t=615
+      - series: 'ton_exporter_last_collection_timestamp_seconds{job="ton",instance="wedged"}'
+        values: "0+15x20 300+0x20 _x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TonExporterCollectionStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ton
+              instance: wedged
+            exp_annotations:
+              summary: >-
+                wedged - exporter stale, now 300 (> 120)
+              description: >-
+                Triage condition `exporter_stale` has held > 120 for 2m. The reading is wedged's
+                own, over that node alone. TON Overview -> Triage shows who is breaching and
+                since when; the threshold itself lives in TRIAGE_CONDITIONS
+                (metrics/grafana/dashgen/ton_overview.py), which this rule is generated from.
+      - eval_time: 10m
+        alertname: TonTargetDown
+        exp_alerts: []
+      # the condition's own `up == 1` factor hands the target over the moment it stops answering,
+      # without waiting for the stale timestamp to age out of the ~5 min lookback
+      - eval_time: 16m
+        alertname: TonExporterCollectionStale
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: TonTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ton
+              instance: wedged
+            exp_annotations:
+              summary: >-
+                wedged - unreachable, now 0 (== 0)
+              description: >-
+                Triage condition `unreachable` has held == 0 for 2m. The reading is wedged's
+                own, over that node alone. TON Overview -> Triage shows who is breaching and
+                since when; the threshold itself lives in TRIAGE_CONDITIONS
+                (metrics/grafana/dashgen/ton_overview.py), which this rule is generated from.
+
+  - interval: 15s
+    name: TTL expiry fires when sustained and never for a sweep blip
+    input_series:
+      # one burst of four expiries in the first minute, then nothing
+      - series: 'ton_mempool_ext_removed_total{job="ton",instance="blip",reason="expired"}'
+        values: "0+1x4 4+0x200"
+      # a steady 1 per scrape for the whole test
+      - series: 'ton_mempool_ext_removed_total{job="ton",instance="steady",reason="expired"}'
+        values: "0+1x200"
+    alert_rule_test:
+      # the rate crosses the threshold within a minute, but for: 15m has not elapsed
+      - eval_time: 10m
+        alertname: TonMempoolExpiringMessages
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: TonMempoolExpiringMessages
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ton
+              instance: steady
+              reason: expired
+            exp_annotations:
+              summary: steady expires 0.06666666666666667 externals/s at the TTL
+              description: >-
+                Externals are reaching the 600 s TTL on steady instead of being collated — accepted
+                faster than the chain drains them. Sustained for 15 min, so a single sweep burst
+                (the sweep runs every 250 s) does not trip it. A non-applied removal is a local
+                eviction, not proof the message was lost network-wide.
+
+  - interval: 15s
+    name: a single long-dispatch sample does not page
+    input_series:
+      # one scrape catches a 40 s batch, the next one is already back to idle
+      - series: 'ton_actor_scheduler_current_execute_seconds{job="ton",instance="blip",scheduler="0",actor="collator"}'
+        values: "0+0x10 40 0+0x40"
+      - series: 'ton_actor_scheduler_current_execute_seconds{job="ton",instance="stuck",scheduler="0",actor="celldb"}'
+        values: "0+0x10 40+0x40"
+    alert_rule_test:
+      # both are over the threshold on this scrape; neither has held it for a minute
+      - eval_time: 2m45s
+        alertname: TonWorkerWedged
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: TonWorkerWedged
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ton
+              instance: stuck
+            exp_annotations:
+              summary: >-
+                stuck - wedged worker, now 40 (> 30)
+              description: >-
+                Triage condition `wedged_worker` has held > 30 for 1m. The reading is stuck's
+                own, over that node alone. TON Overview -> Triage shows who is breaching and
+                since when; the threshold itself lives in TRIAGE_CONDITIONS
+                (metrics/grafana/dashgen/ton_overview.py), which this rule is generated from.
+
+  - interval: 15s
+    name: backlog growth fires before the level threshold is reached
+    input_series:
+      # 4400 pending at eval time: under the red level tile, but heading through it
+      - series: 'ton_mempool_ext_messages{job="ton",instance="growing"}'
+        values: "1200+40x200"
+      # a big but flat backlog is not an incident, so the level arm alone must not fire
+      - series: 'ton_mempool_ext_messages{job="ton",instance="flat"}'
+        values: "4000+0x200"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TonMempoolBacklogGrowing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ton
+              instance: growing
+            exp_annotations:
+              summary: growing mempool backlog is trending to 5k within 30 min
+              description: >-
+                4400 externals pending and the 15 min trend projects past the red threshold within
+                half an hour. The level tiles cannot say this: they colour at 1k/5k with no
+                derivative. Input exceeds chain capacity, or collation stopped draining.
+
+  - interval: 15s
+    name: a validator that stops emitting groups is caught by absence
+    input_series:
+      - series: 'ton_validator_groups{job="ton",instance="rotated-out",chain="master"}'
+        values: "3+0x40"
+      - series: 'ton_validator_groups{job="ton",instance="validating",chain="master"}'
+        values: "3+0x200"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TonValidatorGroupsLost
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: TonValidatorGroupsLost
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              job: ton
+              instance: rotated-out
+              chain: master
+            exp_annotations:
+              summary: rotated-out stopped reporting master validator groups
+              description: >-
+                rotated-out held at least one master validator group in the last 2 h and has
+                emitted no sample for 10 min. Expected at a validator-set rotation; unexpected
+                mid-round, where it means the node lost its computed network state.
+
+  - interval: 15s
+    name: block rate is judged against the deployment slot constant
+    input_series:
+      # +45 seqno per 15 s = 3 blk/s, above 0.8 / 0.4 s = 2 blk/s
+      - series: 'ton_masterchain_seqno{job="healthy",instance="a"}'
+        values: "1000+45x200"
+      - series: 'ton_first_received_total{job="healthy",instance="a",workchain="-1",source="block_broadcast_public"}'
+        values: "0+45x200"
+      # +15 seqno per 15 s = 1 blk/s
+      - series: 'ton_masterchain_seqno{job="slow",instance="a"}'
+        values: "1000+15x200"
+      - series: 'ton_first_received_total{job="slow",instance="a",workchain="-1",source="block_broadcast_public"}'
+        values: "0+15x200"
+    promql_expr_test:
+      - eval_time: 10m
+        expr: ton:slot_seconds
+        exp_samples:
+          - labels: "ton:slot_seconds"
+            value: 0.4
+      # the head-advance arm of the guarded hybrid: every reporter exports both streams
+      - eval_time: 10m
+        expr: 'ton:masterchain_block_rate:1m{job="healthy"}'
+        exp_samples:
+          - labels: 'ton:masterchain_block_rate:1m{job="healthy"}'
+            value: 3
+      - eval_time: 10m
+        expr: 'ton:masterchain_block_rate:1m{job="slow"}'
+        exp_samples:
+          - labels: 'ton:masterchain_block_rate:1m{job="slow"}'
+            value: 1
+    alert_rule_test:
+      # 1 blk/s is under 0.5 / 0.4 s, so the chain pages; 3 blk/s is not
+      - eval_time: 10m
+        alertname: TonMasterchainBlockRateCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: slow
+            exp_annotations:
+              summary: >-
+                slow - mc rate low, now 1 (< (0.5 / slot))
+              description: >-
+                Triage condition `mc_rate_low` has held < (0.5 / slot) for 2m. Aggregated per
+                job over every node scraped for slow: the chain's reading, not one reporter's.
+                TON Overview -> Triage shows who is breaching and since when; the threshold
+                itself lives in TRIAGE_CONDITIONS (metrics/grafana/dashgen/ton_overview.py),
+                which this rule is generated from.
+
+  - interval: 15s
+    name: kernel overflow pages on the two transports summed, per node
+    input_series:
+      # 600 quic + 600 adnl datagrams/s: neither transport alone crosses 1000, the node does
+      - series: 'ton_quic_wire_dropped_total{job="ton",instance="flooded",direction="in",reason="limited"}'
+        values: "0+9000x200"
+      - series: 'ton_adnl_wire_dropped_total{job="ton",instance="flooded",direction="in",reason="limited"}'
+        values: "0+9000x200"
+      # 100 datagrams/s on one transport only: the union must still produce this node, unalerted
+      - series: 'ton_quic_wire_dropped_total{job="ton",instance="quiet",direction="in",reason="limited"}'
+        values: "0+1500x200"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: TonKernelRxOverflowSevere
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: ton
+              instance: flooded
+            exp_annotations:
+              # 600 + 600, as rate()'s extrapolation arithmetic renders it
+              summary: >-
+                flooded - rx overflow, now 1199.9999999999998 (> 1000)
+              description: >-
+                Triage condition `rx_overflow` has held > 1000 for 5m. The reading is flooded's
+                own, over that node alone. TON Overview -> Triage shows who is breaching and
+                since when; the threshold itself lives in TRIAGE_CONDITIONS
+                (metrics/grafana/dashgen/ton_overview.py), which this rule is generated from.

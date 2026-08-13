@@ -18,6 +18,11 @@ namespace ton::metrics {
 enum class BlockChain : size_t { master, shard };
 enum class BlockResult : size_t { ok, error };
 
+// Lets BlockChain also be used as a Labeled<> axis; this file indexes it by hand.
+inline constexpr LabelEnum<BlockChain, 2> ton_metric_label(BlockChain) {
+  return {"chain", {{"master", "shard"}}};
+}
+
 enum class CollationExternalOutcome : size_t { filtered, skipped_backpressure, included, rejected, count };
 
 struct CollationWork {
