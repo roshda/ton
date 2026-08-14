@@ -855,7 +855,10 @@ def _active(c):
     and do not vote. The >= 0.5 comparison keeps only firing series (carrying their avg, 0.5-1);
     the clamp normalizes them to exactly 1 so the severity rank stays an exact sort key.
     """
-    majority_red = f"clamp_max(2 * (avg_over_time(({c.red})[{c.for_s}s:]) >= 0.5), 1)"
+    # The explicit 15 s resolution matters: a bare [Ns:] subquery steps at the GLOBAL
+    # evaluation_interval (often 1m), which would sample a 120 s window once or twice and fire on
+    # a single red point. 15 s gives every condition at least for_s/15 votes on any deployment.
+    majority_red = f"clamp_max(2 * (avg_over_time(({c.red})[{c.for_s}s:15s]) >= 0.5), 1)"
     fire = f"{SEVERITY_RANK[c.severity]} * {majority_red}"
     for label, value in (("condition", c.label), ("severity", c.severity), ("scope", c.scope)):
         fire = f'label_replace({fire}, "{label}", "{value}", "", "")'
