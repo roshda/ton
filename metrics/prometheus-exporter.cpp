@@ -103,7 +103,10 @@ td::actor::Task<> PrometheusExporter::render() {
 std::string PrometheusExporter::serve_time_tail(double age) const {
   using Seconds = std::chrono::duration<double>;
   metrics::Sink sink;
-  auto exporter = metrics::Context{sink}.with_name(prefix_).with_name("exporter");
+  // Two statements on purpose: a stored chain of with_name temporaries leaves the second link's
+  // parent pointing into a destroyed intermediate (append_name then walks freed stack memory).
+  auto root = metrics::Context{sink}.with_name(prefix_);
+  auto exporter = root.with_name("exporter");
   exporter.collect(metrics::Gauge<Seconds>{Seconds{age}}, "snapshot_age");
   exporter.collect(metrics::Counter{scrapes_served_}, "scrapes_served");
   return metrics::Exposition{.main_set = std::move(sink).build()}.render();
