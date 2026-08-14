@@ -297,7 +297,8 @@ ROWS = [
             description=(
                 "Dashboard triage conditions active now, recomputed inline from base ton_* metrics "
                 "with no recording-rule or ALERTS dependency. Each row is a condition whose red "
-                "expression held for its debounce window. Critical sorts above warning above info; "
+                "expression held for at least half of its debounce window, so a flapping breach — a "
+                "node red on most scrapes but never continuously — still lists. Critical sorts above warning above info; "
                 "the severity cell carries the colour and the panel body stays neutral. The instance "
                 "cell links to that node; a chain condition has no instance. This is operational "
                 "dashboard state, not a paging or Alertmanager surface. An empty table means no "

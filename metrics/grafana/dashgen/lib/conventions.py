@@ -846,13 +846,17 @@ SEVERITY_RANK = {"critical": 2, "warning": 1, "info": 0}
 
 
 def _active(c):
-    """A registry condition's active series: red sustained past its debounce, tagged for the table.
+    """A registry condition's active series: red for most of its debounce window, tagged for the table.
 
-    The subquery is `min_over_time((<red>)[for_s:])` — red is a computed inline bool, not a bare
-    selector, so it needs subquery form; == 1 keeps only the sustained-firing series, and the value
-    carries the severity rank so the hidden sevrank column sorts critical over warning over info.
+    The subquery is `avg_over_time((<red>)[for_s:])` — red is a computed inline bool, not a bare
+    selector, so it needs subquery form. Averaging instead of min_over_time keeps a FLAPPING
+    condition listed: a node whose exporter answers only some scrapes never sustains continuous
+    red, but red for at least half the window is still a breach; unmeasurable samples are absent
+    and do not vote. The >= 0.5 comparison keeps only firing series (carrying their avg, 0.5-1);
+    the clamp normalizes them to exactly 1 so the severity rank stays an exact sort key.
     """
-    fire = f"{SEVERITY_RANK[c.severity]} * (min_over_time(({c.red})[{c.for_s}s:]) == 1)"
+    majority_red = f"clamp_max(2 * (avg_over_time(({c.red})[{c.for_s}s:]) >= 0.5), 1)"
+    fire = f"{SEVERITY_RANK[c.severity]} * {majority_red}"
     for label, value in (("condition", c.label), ("severity", c.severity), ("scope", c.scope)):
         fire = f'label_replace({fire}, "{label}", "{value}", "", "")'
     return fire
@@ -860,9 +864,9 @@ def _active(c):
 
 def triage_table(title, conditions, *, description, id, overview="ton-overview",
                  w=24, h=6, x=None, y=None, overrides=None):
-    """A native table of sustained triage conditions, reconstructed inline from base metrics.
+    """A native table of active triage conditions, reconstructed inline from base metrics.
 
-    One union query recomputes each condition's red bool, keeps those sustained past `for_s`, and
+    One union query recomputes each condition's red bool, keeps those red for most of `for_s`, and
     tags each with its name, severity and scope. This is dashboard triage state, not an alertmanager
     or paging surface. The hidden severity rank sorts critical above warning above info. A node row
     links to that node; a chain condition has no instance and therefore no node drill-down.
