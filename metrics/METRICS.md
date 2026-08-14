@@ -10,8 +10,9 @@ Command-line only — there is no config-file field:
 validator-engine --exporter-address <host:port>
 ```
 
-Scrape `GET /metrics`. Any other path returns 404, any other method 405. There is no
-authentication and no TLS, so bind it to a private interface.
+Scrape `GET /metrics`. Any other path returns 404, any other method 405, and a scrape that arrives
+before the first render has completed returns 503. There is no authentication and no TLS, so bind it
+to a private interface.
 
 The response is `application/openmetrics-text; version=1.0.0; charset=utf-8`, chunked, terminated
 by `# EOF`. Each family carries a `# TYPE` line. `# HELP` is never emitted.
@@ -42,28 +43,42 @@ Registered collectors, in order: the exporter itself, `AdnlNetworkManager`, `Adn
 
 ## Scrape semantics
 
-Collection is asynchronous and **sequential**: `gather()` awaits `td::actor::ask(...)` on each
-collector one at a time, so a scrape costs one round-trip per collector and the subsystems are
-sampled at slightly different instants. The exposition is therefore not a consistent point-in-time
-snapshot across subsystems.
+**Collecting and serving are separate.** From the moment the endpoint is bound, the exporter
+re-renders the whole exposition on its own alarm every **2 s** (`PrometheusExporter::RENDER_PERIOD`)
+and keeps the rendered text (without `--exporter-address` it renders nothing at all); a
+`GET /metrics` is answered from that text immediately, without asking a single collector. A scrape
+therefore costs one hop on the exporter actor and can never be held up by a busy — or wedged —
+subsystem. That is the point: a node that has run out of spare CPU keeps answering, `up` stays 1,
+and `ton_exporter_snapshot_age_seconds` grows. The age gauge is the pressure signal, and the only way
+a scrape learns that the numbers it is reading are old.
 
-Scrapes are **coalesced**: a `GET /metrics` that arrives while a gather is already running does not
-start a second one — it waits and is served the same rendered body. Concurrent or retrying scrapers
-therefore see identical output and cost one gather between them. Each request still counts in
-`ton_exporter_collections_total`.
+So *scrape time* and *collection time* are different instants, up to one render period apart.
+Wherever a row below says a value is read, sampled or folded in "during the scrape", it means during
+the render that produced the body being served. Only the two exporter self-samples
+(`ton_exporter_snapshot_age_seconds`, `ton_exporter_scrapes_served_total`) are computed when the
+scrape is answered.
 
-A gather that **fails** — any collector returning an error — answers every waiting scraper with
-HTTP 500 and an empty body. Either way the response and its payload are built, filled and completed
-before the connection actor is handed them, so the payload is never shared with the HTTP writer
-while it is still mutable and the two actors have nothing to race over. On that path
-`ton_exporter_last_collection_duration_seconds` is not updated, while
-`ton_exporter_last_collection_timestamp_seconds` was already advanced before the gather started: a
-node whose gather fails on every scrape keeps a perfectly fresh timestamp, so only the `up == 0`
-alert arm catches it (see *Is the exporter itself healthy?*).
+A render is **sequential**: `gather()` awaits `td::actor::ask(...)` on each collector one at a time,
+so the subsystems are sampled at slightly different instants and the exposition is not a consistent
+point-in-time snapshot across them. Only one render is ever in flight: if the previous one has not
+finished when the alarm fires, no second gather starts, and the delay shows up as snapshot age.
 
-Values are cumulative snapshots; a scrape never resets them. Three subsystems (ADNL peer pairs,
-RLDP2 connections, overlays) accumulate counters on their own actor threads and merge deltas into a
-process-wide aggregate during the scrape — see the notes in those sections.
+Every scraper of a node is served the same rendered body (plus its own two serve-time samples) for
+as long as the snapshot lives, so concurrent or retrying scrapers cost nothing extra. The response
+and its payload are built, filled and completed before the connection actor is handed them, so the
+payload is never shared with the HTTP writer while it is still mutable and the two actors have
+nothing to race over.
+
+A render that **fails** — any collector returning an error — is logged and dropped: the previous
+snapshot keeps being served and keeps ageing, and the next render is attempted one period later.
+`ton_exporter_last_collection_duration_seconds` is not updated on that path, while
+`ton_exporter_last_collection_timestamp_seconds` was already advanced before the gather started, so
+a node whose renders all fail keeps a perfectly fresh timestamp — the growing age gauge is what
+catches it (see *Is the exporter itself healthy?*).
+
+Values are cumulative snapshots; nothing here resets them. Three subsystems (ADNL peer pairs, RLDP2
+connections, overlays) accumulate counters on their own actor threads and merge deltas into a
+process-wide aggregate during the render — see the notes in those sections.
 
 ---
 
@@ -72,10 +87,12 @@ process-wide aggregate during the scrape — see the notes in those sections.
 | metric | type | labels | meaning |
 |---|---|---|---|
 | `ton_exporter_collectors` | gauge | — | Registered collector callbacks: 7 in a full validator-engine, 6 when no DHT node is configured (which also drops the `ton_overlay_*` families, since the overlay manager is only created with one). |
-| `ton_exporter_collections_total` | counter | — | Scrapes accepted, including ones coalesced into a gather already in flight. |
-| `ton_exporter_last_collection_duration_seconds` | gauge | — | Duration of the **previous** scrape (it is set after the current one is already serialized). |
-| `ton_exporter_last_collection_timestamp_seconds` | gauge | — | Unix time at which the current scrape started. |
-| `ton_perf_ops_total` | counter | `op` | Executions of a `TD_PERF_COUNTER` site, read straight from the process-global registry on each scrape (its totals are already cumulative, so nothing is mirrored). `op` is the site name (`Ed25519_sign`, `Ed25519_verify_signature`, `cell_load`, `cell_store`, `raptor_solve`, …); a site registers on first execution, so one that has never run emits no series. |
+| `ton_exporter_collections_total` | counter | — | Renders started: one per render period, plus the one at start-up. A render that fails still counts, so `rate()` below 0.5/s means renders are being skipped because the previous gather had not finished. |
+| `ton_exporter_last_collection_duration_seconds` | gauge | — | Duration of the **previous** render (it is set after the current one is already serialized). How much of a render period collection itself costs. |
+| `ton_exporter_last_collection_timestamp_seconds` | gauge | — | Unix time at which the current render started, written before the gather runs. Compare with `time()` for a scraper-side view of collection staleness; `ton_exporter_snapshot_age_seconds` is the node-side one and needs no clock agreement. |
+| `ton_exporter_snapshot_age_seconds` | gauge | — | Computed when the scrape is answered: how long ago the body being served was rendered. Under 2 s on a healthy node; it grows without bound while collection is wedged or the scheduler has no CPU to spare, which is the node's own report that everything else in the response is that old. Always present while the endpoint answers at all. |
+| `ton_exporter_scrapes_served_total` | counter | — | Scrapes answered from a snapshot, counted at respond time and including the scrape carrying it (so the first one reads 1). 404, 405 and pre-first-render 503 answers are not counted — `ton_http_server_requests_total` counts every request. |
+| `ton_perf_ops_total` | counter | `op` | Executions of a `TD_PERF_COUNTER` site, read straight from the process-global registry on each render (its totals are already cumulative, so nothing is mirrored). `op` is the site name (`Ed25519_sign`, `Ed25519_verify_signature`, `cell_load`, `cell_store`, `raptor_solve`, …); a site registers on first execution, so one that has never run emits no series. |
 | `ton_perf_op_ticks_total` | counter | `op` | Raw `rdtsc` ticks elapsed between each instrumented operation's entry and exit. Blocking and descheduling are included, so this is not OS CPU time. Absolute values are machine-specific; divide by `ton_actor_ticks_per_second` per target to obtain elapsed seconds before deriving rates or averages. |
 
 ## HTTP server
@@ -87,11 +104,11 @@ Only the exporter's own server is registered, hence the constant `server="export
 | `ton_http_server_connections_active` | gauge | `server` | Currently open TCP connections. |
 | `ton_http_server_connections_total` | counter | `server` | Accepted TCP connections. |
 | `ton_http_server_requests_total` | counter | `server` | HTTP requests received, any path or method. |
-| `ton_http_server_responses_total` | counter | `server`, `code` | Responses by status code. For this server: `200`, `404`, `405`, `500` when the gather behind a `/metrics` scrape failed, and `-1` when the response promise failed. |
+| `ton_http_server_responses_total` | counter | `server`, `code` | Responses by status code. For this server: `200`, `404`, `405`, `503` for a scrape that arrived before the first render completed, and `-1` when the response promise failed. Nothing on the serve path can fail a scrape with a `500` any more. |
 
 ## Actors
 
-The actor framework's own view of the scheduler group hosting the exporter, read at scrape time from
+The actor framework's own view of the scheduler group hosting the exporter, read at render time from
 tdactor's per-actor-class stat tables (`ActorTypeStatImpl`) and scheduler state. A group registry
 creates one table lazily for each executing thread and worker kind, then retains it until the group
 is destroyed. This keeps independent groups isolated in tools such as `bench-rldp --both` and
@@ -115,7 +132,7 @@ exporter gets this tier, not just `validator-engine`.
 | `ton_actor_worker_threads` | gauge | `worker=io\|cpu` | How many threads of each kind exist: one `io` per scheduler and `cpu_threads_count` `cpu` per scheduler, summed over the group. The denominator for the per-kind utilisation recipe below. |
 | `ton_actor_scheduler_threads` | gauge | `scheduler` | Threads the scheduler owns: its cpu workers plus its one io worker. |
 | `ton_actor_scheduler_local_queue_length` | gauge | `scheduler` | Runnable entries — actors with mail, and resumable coroutines — sitting in the scheduler's per-cpu-worker work-stealing queues, summed. See *Known gaps* for the two queues this does not see. |
-| `ton_actor_scheduler_workers_active` | gauge | `scheduler` | Workers (io + cpu) that were inside an actor or coroutine dispatch at the instant of the scrape. |
+| `ton_actor_scheduler_workers_active` | gauge | `scheduler` | Workers (io + cpu) that were inside an actor or coroutine dispatch at the instant of the render. |
 | `ton_actor_scheduler_current_execute_seconds` | gauge | `scheduler` | Of those, how long the longest-running dispatch had already been executing, in seconds; `0` when none is active. A single point sample, but the only live view of a wedged worker. |
 | `ton_actor_stats_enabled` | gauge | — | 1 if `td::actor::set_debug(true)` has run, 0 otherwise. |
 | `ton_actor_ticks_per_second` | gauge | — | This target's calibrated `rdtsc` frequency. Divide tick counters/gauges by it in PromQL before aggregating targets. |
@@ -134,7 +151,7 @@ per-scheduler families do not depend on it, except `workers_active` /
 `current_execute_seconds`, which read `core::Debug` and are gated the same way.
 
 **TSC-derived values stay as raw ticks.** Rescaling a cumulative counter with a newly estimated
-frequency on every scrape can make it decrease, which Prometheus interprets as a reset. The exporter
+frequency on every render can make it decrease, which Prometheus interprets as a reset. The exporter
 therefore emits raw ticks plus `ton_actor_ticks_per_second`, calibrated as elapsed ticks / monotonic
 wall time since exporter construction (with the platform estimate during its first 0.1 s). Divide
 each target before `sum`/`max`, because frequencies may differ:
@@ -953,25 +970,31 @@ serialization, a big collation) will trip a single sample. If it stays high whil
 `ton_exporter_last_collection_timestamp_seconds` keeps advancing, the wedged worker is on another
 scheduler than the exporter's.
 
-**Is the exporter itself healthy?** Scrape staleness — alerts if collection wedges (there is no
-internal scrape deadline; see Known gaps):
+**Is the exporter itself healthy?** Since a scrape is answered from a snapshot, wedged collection no
+longer shows up as a failed scrape — it shows up as age (there is still no internal render deadline;
+see Known gaps):
 
 ```promql
-time() - ton_exporter_last_collection_timestamp_seconds > 120   # answering scrapes, loop wedged
+ton_exporter_snapshot_age_seconds > 60                          # answering scrapes, collection wedged
 up{job="ton"} == 0                                              # not answering scrapes at all
                                                                 # (job = your scrape_config name)
 ```
 
-Alert on both. The first arm covers a node whose collection stalled while its HTTP endpoint still
-serves; it goes silent once the stale series ages out of Prometheus's ~5 min lookback, which is
-exactly when the second arm takes over. It does **not** cover a gather that fails outright: the
-timestamp is written before the gather runs, so a node failing every collection looks perfectly
-fresh — there the HTTP 500 makes the scrape itself fail, and the second arm is the only one that
-fires. Don't fold the second arm into
-`absent(ton_exporter_last_collection_timestamp_seconds)`: `absent()` is evaluated over the whole
-vector and yields nothing while *any* instance still reports, so with more than one target it never
-fires — and Prometheus has no per-instance form of it. `up` is the per-target series Prometheus
-writes itself, so it keeps the `instance` label and stays present, at 0, for a target that is down.
+Alert on both. The first arm covers a node whose collection stalled or whose every render fails while
+its endpoint still serves — including the case the old `time() - last_collection_timestamp` arm
+missed, because the age is measured against the snapshot that was actually published rather than
+against the moment a gather started. It is computed on the node, so it needs no clock agreement
+between the node and Prometheus; it goes silent once the stale series ages out of Prometheus's
+~5 min lookback, which is exactly when the second arm takes over.
+
+The second arm now means something narrower than it used to: the process or the network is really
+gone. A node that is merely out of CPU keeps `up == 1`, because nothing on the serve path waits for a
+collector — so a triage condition of "unreachable" no longer covers "too busy to answer", and that
+case has to be read off the age gauge instead. Don't fold the second arm into
+`absent(ton_exporter_snapshot_age_seconds)`: `absent()` is evaluated over the whole vector and yields
+nothing while *any* instance still reports, so with more than one target it never fires — and
+Prometheus has no per-instance form of it. `up` is the per-target series Prometheus writes itself, so
+it keeps the `instance` label and stays present, at 0, for a target that is down.
 
 ---
 
@@ -1042,11 +1065,11 @@ would double-count the far more common case already reflected in `pkt_discarded`
 `max_size` or ran past its timeout is reported to the caller as an error, but nothing bumps
 `ton_quic_app_dropped_total` — hence its permanently-zero inbound cells above.
 
-**No internal scrape deadline.** Nothing bounds a gather: a collector that never answers leaves the
-coroutine suspended, waiting scrapers hang on a body that never arrives, and every later scrape joins
-the same stuck flight. Only a scraper's own client timeout ends it. A collector that *fails* is
-handled — the waiting scrapers get an HTTP 500, so the scrape fails visibly — but a wedged one is
-not.
+**No internal render deadline.** Nothing bounds a gather: a collector that never answers leaves the
+render coroutine suspended forever, and since no second render starts while one is in flight, the
+snapshot freezes for good. Scrapes keep succeeding with a body that gets a second older every
+second, so `ton_exporter_snapshot_age_seconds` is the only thing that reports it. A collector that
+*fails* is handled — the render is dropped and retried one period later.
 
 **Most of the ADNL wire tier is blind on non-POSIX.** `td::UdpServer` fills its traffic counters only
 under `TD_PORT_POSIX`, so on Windows `ton_adnl_wire_{bytes,packets,dropped}_total` stay zero while the
@@ -1088,9 +1111,9 @@ future looks idle.
 
 **The two worker-liveness gauges are point samples.** `ton_actor_scheduler_workers_active` and
 `ton_actor_scheduler_current_execute_seconds` read `core::Debug`, which is written only while
-`need_debug()` is on (as with the per-type tier), and are sampled once per scrape under a mutex.
-Executions shorter than the scrape interval are simply never seen — these two catch a stall, not a
-duty cycle. The exporter excludes its own collecting worker so a scrape does not manufacture an
+`need_debug()` is on (as with the per-type tier), and are sampled once per render under a mutex.
+Executions shorter than the render period are simply never seen — these two catch a stall, not a
+duty cycle. The exporter excludes its own collecting worker so a render does not manufacture an
 active-worker baseline. Use converted `ton_actor_worker_busy_ticks_total` for the duty cycle. Its
 snapshot includes elapsed time in the current dispatch, so a wedged scope keeps the counter rising
 before it returns. The exporter worker is excluded only from the liveness point sample; its dispatch

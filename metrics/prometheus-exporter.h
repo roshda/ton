@@ -7,6 +7,8 @@
 #pragma once
 
 #include <functional>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "http/http-server.h"
@@ -18,8 +20,17 @@
 
 namespace ton {
 
+// A scrape must be answered exactly when the node runs out of spare CPU, which is when a fan-out
+// through every collector actor cannot be relied on. So collection is detached from serving: the
+// exporter re-renders the whole exposition on its own alarm every RENDER_PERIOD, and a scrape is
+// answered from that snapshot without asking anyone. A starved node therefore keeps `up == 1` and
+// reports its pressure as a growing snapshot age.
 class PrometheusExporter final : public td::actor::Actor {
  public:
+  // How often the exposition is re-rendered once listen() has been called, hence the best-case age
+  // of what a scraper is served.
+  static constexpr double RENDER_PERIOD = 2.0;
+
   static td::actor::ActorOwn<PrometheusExporter> create(std::string prefix = "ton");
 
   explicit PrometheusExporter(std::string prefix);
@@ -63,13 +74,18 @@ class PrometheusExporter final : public td::actor::Actor {
   friend HttpCallback;
 
   void start_up() override;
+  void alarm() override;
 
   void on_request(RequestPtr request, PayloadPtr payload, http::ResponsePromise promise);
 
   // Run every registered collector into a single Sink under the top prefix.
   td::actor::Task<metrics::MetricSet> gather();
-  // Gather once and answer everyone who asked while it was running.
-  td::actor::Task<> collect_and_respond();
+  // Gather once and publish the rendering as the snapshot every scrape is answered from.
+  td::actor::Task<> render();
+
+  // The two samples that only exist at serve time — how stale the snapshot this scraper is getting
+  // is, and how many scrapes have been answered from one — plus the exposition's terminator.
+  std::string serve_time_tail(double age) const;
 
   struct Stats {
     metrics::Gauge<td::uint64> collectors;
@@ -98,10 +114,16 @@ class PrometheusExporter final : public td::actor::Actor {
   metrics::ActorMetrics actors_;
   std::vector<std::function<td::actor::Task<>(metrics::Context)>> collectors_;
 
-  // A full gather fans out over every peer pair, connection and overlay, so concurrent or retrying
-  // scrapers must share one: they all wait here and are served from its output. Non-empty exactly
-  // while a gather is in flight, which is what makes the flight single.
-  std::vector<http::ResponsePromise> waiting_;
+  struct Snapshot {
+    std::string body;
+    double rendered_at_unix = 0;
+  };
+  // The exposition as of the last completed render; empty until the first one lands.
+  std::optional<Snapshot> snapshot_;
+  td::uint64 scrapes_served_ = 0;
+  // True exactly while a gather is in flight, so a wedged collector cannot pile up one render per
+  // period behind itself.
+  bool rendering_ = false;
 
   std::string prefix_;
   td::actor::ActorOwn<http::HttpServer> http_ = {};

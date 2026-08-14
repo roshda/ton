@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: LGPL-2.0-or-later
  */
 
+#include <charconv>
 #include <chrono>
+#include <functional>
 #include <limits>
+#include <string_view>
 
 #include "adnl/adnl-peer-table.hpp"
 #include "adnl/adnl-sender-ex.h"
@@ -17,6 +20,7 @@
 #include "metrics/collectors.h"
 #include "metrics/consensus-metrics.h"
 #include "metrics/ext-message-pool-metrics.h"
+#include "metrics/prometheus-exporter.h"
 #include "metrics/tl-traffic-bucket.h"
 #include "metrics/well-known.h"
 #ifdef TON_TEST_METRICS_QUIC
@@ -26,8 +30,14 @@
 #include "rldp2/rldp-metrics.h"
 #include "td/actor/actor.h"
 #include "td/actor/core/Scheduler.h"
+#include "td/utils/Random.h"
 #include "td/utils/ScopeGuard.h"
+#include "td/utils/Time.h"
 #include "td/utils/as.h"
+#include "td/utils/misc.h"
+#include "td/utils/port/Poll.h"
+#include "td/utils/port/ServerSocketFd.h"
+#include "td/utils/port/SocketFd.h"
 #include "td/utils/tests.h"
 #include "tl-utils/lite-utils.hpp"
 #include "tl-utils/tl-utils.hpp"
@@ -1605,6 +1615,293 @@ TEST(MetricsGolden, Overlay) {
               Labeled<TlTrafficBucket, ::ton::metrics::Direction> broadcasts;
               ctx.with_name("overlay").collect(broadcasts, "broadcast");
             }));
+}
+
+// ===== Snapshot exporter =====
+//
+// A scrape is answered from the last rendered snapshot, never by asking collectors, so these tests
+// drive the exporter's scheduler by hand and scrape it over a real socket the way Prometheus does.
+
+class ProbeCollector final : public td::actor::Actor {
+ public:
+  explicit ProbeCollector(bool blocked) : blocked_(blocked) {
+  }
+
+  // Emits one recognizable family, then keeps the render coroutine suspended for as long as the test
+  // wants the stored snapshot pinned.
+  td::actor::Task<> collect(Context ctx) {
+    ctx.collect(probe_, "stub_probe");
+    while (blocked_) {
+      co_await td::actor::coro_sleep(td::Timestamp::in(0.01));
+    }
+    co_return {};
+  }
+
+  void set_blocked(bool blocked) {
+    blocked_ = blocked;
+  }
+
+ private:
+  Counter probe_{7};
+  bool blocked_;
+};
+
+struct Reply {
+  int code = 0;
+  std::string head;
+  std::string body;
+};
+
+td::Result<std::string> decode_chunked(std::string_view raw) {
+  std::string body;
+  while (true) {
+    auto eol = raw.find("\r\n");
+    if (eol == std::string_view::npos) {
+      return td::Status::Error("truncated chunk header");
+    }
+    size_t size = 0;
+    if (std::from_chars(raw.data(), raw.data() + eol, size, 16).ec != std::errc{}) {
+      return td::Status::Error("malformed chunk header");
+    }
+    raw.remove_prefix(eol + 2);
+    if (size == 0) {
+      return body;  // the trailer that follows carries nothing this test needs
+    }
+    if (raw.size() < size + 2) {
+      return td::Status::Error("truncated chunk");
+    }
+    body.append(raw.substr(0, size));
+    raw.remove_prefix(size + 2);
+  }
+}
+
+// Whether everything the response announced has arrived, without waiting for the peer to close.
+bool response_complete(const std::string &raw) {
+  constexpr std::string_view content_length = "Content-Length: ";
+  auto split = raw.find("\r\n\r\n");
+  if (split == std::string::npos) {
+    return false;
+  }
+  std::string_view head{raw.data(), split};
+  std::string_view body{raw.data() + split + 4, raw.size() - split - 4};
+  if (head.find("Transfer-Encoding: Chunked") != std::string_view::npos) {
+    return body.starts_with("0\r\n\r\n") || body.find("\r\n0\r\n\r\n") != std::string_view::npos;
+  }
+  auto at = head.find(content_length);
+  if (at == std::string_view::npos) {
+    return false;
+  }
+  size_t length = 0;
+  std::from_chars(head.data() + at + content_length.size(), head.data() + head.size(), length);
+  return body.size() >= length;
+}
+
+// One scrape over a real connection. The response is produced by actors, so the scheduler is pumped
+// between polls rather than blocking on the socket.
+td::Result<Reply> http_get(const td::IPAddress &addr, td::Slice target, const std::function<void()> &pump,
+                           double timeout = 5.0) {
+  TRY_RESULT(fd, td::SocketFd::open(addr));
+  td::Poll poll;
+  poll.init();
+  poll.subscribe(fd.get_poll_info().extract_pollable_fd(nullptr), td::PollFlags::ReadWrite());
+  SCOPE_EXIT {
+    poll.unsubscribe_before_close(fd.get_poll_info().get_pollable_fd_ref());
+    poll.clear();
+  };
+
+  std::string request = PSTRING() << "GET " << target << " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+  std::string raw;
+  size_t sent = 0;
+  auto deadline = td::Timestamp::in(timeout);
+  while (true) {
+    if (deadline.is_in_past()) {
+      return td::Status::Error("the scrape timed out");
+    }
+    poll.run(5);
+    pump();
+    if (sent < request.size()) {
+      if (td::can_close(fd) || fd.get_poll_info().get_flags_local().has_pending_error()) {
+        TRY_STATUS(fd.get_pending_error());  // the listener is not up yet: fail fast, do not sit out the deadline
+        return td::Status::Error("the connection was refused");
+      }
+      if (td::can_write(fd)) {
+        TRY_RESULT(size, fd.write(td::Slice(request).substr(sent)));
+        sent += size;
+      }
+    }
+    if (sent == request.size()) {
+      while (td::can_read(fd)) {
+        char buffer[4096];
+        TRY_RESULT(size, fd.read(td::MutableSlice(buffer, sizeof(buffer))));
+        if (size == 0) {
+          break;
+        }
+        raw.append(buffer, size);
+      }
+      if (response_complete(raw)) {
+        break;
+      }
+      if (td::can_close(fd)) {
+        return td::Status::Error(PSLICE() << "the connection closed on an incomplete response: " << raw);
+      }
+    }
+  }
+
+  auto split = raw.find("\r\n\r\n");
+  if (split == std::string::npos) {
+    return td::Status::Error(PSLICE() << "malformed response: " << raw);
+  }
+  Reply reply{.head = raw.substr(0, split), .body = raw.substr(split + 4)};
+  auto code_at = reply.head.find(' ');
+  if (code_at == std::string::npos) {
+    return td::Status::Error(PSLICE() << "malformed status line: " << reply.head);
+  }
+  reply.code = td::to_integer<int>(td::Slice(reply.head).substr(code_at + 1));
+  if (reply.head.find("Transfer-Encoding: Chunked") != std::string::npos) {
+    TRY_RESULT_ASSIGN(reply.body, decode_chunked(reply.body));
+  }
+  return reply;
+}
+
+// The value of a scalar sample in a rendered exposition.
+double sample_value(const std::string &body, td::Slice name) {
+  auto needle = PSTRING() << '\n' << name << ' ';  // the `# TYPE` line carries the same name
+  auto pos = body.find(needle);
+  LOG_CHECK(pos != std::string::npos) << "no " << name << " sample in:\n" << body;
+  return td::to_double(td::Slice(body).substr(pos + needle.size()));
+}
+
+// A port nothing is listening on: bound, released, and handed to the exporter (which sets
+// SO_REUSEADDR, so the immediate rebind is safe).
+td::int32 free_port() {
+  for (int attempt = 0; attempt < 100; attempt++) {
+    auto port = static_cast<td::int32>(20000 + td::Random::fast(0, 20000));
+    if (td::ServerSocketFd::open(port, td::CSlice("127.0.0.1")).is_ok()) {
+      return port;
+    }
+  }
+  LOG(FATAL) << "found no free port to run the exporter on";
+  UNREACHABLE();
+}
+
+class ExporterUnderTest {
+ public:
+  explicit ExporterUnderTest(bool blocked) {
+    addr_.init_ipv4_port("127.0.0.1", free_port()).ensure();
+    scheduler_.run_in_context([&] {
+      collector_ = td::actor::create_actor<ProbeCollector>("probe", blocked);
+      exporter_ = ::ton::PrometheusExporter::create("ton");
+      td::actor::send_closure(exporter_.get(), &::ton::PrometheusExporter::add<ProbeCollector>, collector_.get(),
+                              &ProbeCollector::collect);
+      td::actor::send_closure(exporter_.get(), &::ton::PrometheusExporter::listen, addr_);
+    });
+  }
+
+  ~ExporterUnderTest() {
+    // A collector still holding the render has to let go before the actors are killed, or the
+    // teardown destroys a live render task.
+    scheduler_.run_in_context([&] { td::actor::send_closure(collector_.get(), &ProbeCollector::set_blocked, false); });
+    pump(0.2);
+    scheduler_.run_in_context([&] {
+      exporter_.reset();
+      collector_.reset();
+    });
+    pump(0.2);
+    // scheduler_ is destroyed last and runs until every actor is gone.
+  }
+
+  void block_collector() {
+    scheduler_.run_in_context([&] { td::actor::send_closure(collector_.get(), &ProbeCollector::set_blocked, true); });
+  }
+
+  td::Result<Reply> scrape() {
+    return http_get(addr_, "/metrics", [this] { scheduler_.run(0.005); });
+  }
+
+  // Scrapes until `accept` likes the reply, driving the scheduler between attempts so that renders
+  // and the listener bind can happen.
+  td::Result<Reply> scrape_until(const std::function<bool(const Reply &)> &accept, double timeout = 20.0) {
+    auto deadline = td::Timestamp::in(timeout);
+    auto last = td::Status::Error("no scrape was attempted");
+    while (!deadline.is_in_past()) {
+      auto r_reply = scrape();
+      if (r_reply.is_error()) {
+        last = r_reply.move_as_error();
+      } else if (accept(r_reply.ok())) {
+        return r_reply.move_as_ok();
+      } else {
+        last = td::Status::Error(PSLICE() << "unacceptable reply: " << r_reply.ok().head);
+      }
+      scheduler_.run(0.01);
+    }
+    return std::move(last);
+  }
+
+  void pump(double seconds) {
+    auto until = td::Timestamp::in(seconds);
+    while (!until.is_in_past()) {
+      scheduler_.run(0.01);
+    }
+  }
+
+ private:
+  td::actor::Scheduler scheduler_{{1}};
+  td::IPAddress addr_;
+  td::actor::ActorOwn<ProbeCollector> collector_;
+  td::actor::ActorOwn<::ton::PrometheusExporter> exporter_;
+};
+
+bool answered_ok(const Reply &reply) {
+  return reply.code == 200;
+}
+
+TEST(MetricsExporter, ServesRenderedSnapshotWithServeTimeTelemetry) {
+  ExporterUnderTest exporter{/* blocked = */ false};
+  auto reply = exporter.scrape_until(answered_ok).move_as_ok();
+
+  ASSERT_TRUE(reply.head.find("Content-Type: application/openmetrics-text") != std::string::npos);
+  ASSERT_TRUE(has_line(reply.body, "ton_stub_probe_total 7.000000"));
+  ASSERT_TRUE(has_line(reply.body, "# TYPE ton_exporter_snapshot_age_seconds gauge"));
+  ASSERT_TRUE(sample_value(reply.body, "ton_exporter_snapshot_age_seconds") >= 0.0);
+  // The serve-time samples belong inside the exposition, so its terminator stays last.
+  ASSERT_TRUE(reply.body.ends_with("# EOF\n"));
+  // Counted where it is answered, and this is the first scrape served from a snapshot.
+  ASSERT_EQ(1.0, sample_value(reply.body, "ton_exporter_scrapes_served_total"));
+}
+
+TEST(MetricsExporter, StaleSnapshotIsStillServedAndSaysSo) {
+  ExporterUnderTest exporter{/* blocked = */ false};
+  exporter.scrape_until(answered_ok).ensure();
+  exporter.block_collector();
+
+  // Once the served snapshot is older than a whole render period, renders are provably wedged, so
+  // nothing can refresh it underneath the two scrapes below.
+  auto pinned = exporter
+                    .scrape_until([](const Reply &reply) {
+                      return answered_ok(reply) && sample_value(reply.body, "ton_exporter_snapshot_age_seconds") >
+                                                       ::ton::PrometheusExporter::RENDER_PERIOD + 0.2;
+                    })
+                    .move_as_ok();
+  exporter.pump(0.2);
+  auto later = exporter.scrape().move_as_ok();
+
+  ASSERT_EQ(200, later.code);
+  ASSERT_TRUE(sample_value(later.body, "ton_exporter_snapshot_age_seconds") >
+              sample_value(pinned.body, "ton_exporter_snapshot_age_seconds"));
+  ASSERT_EQ(sample_value(pinned.body, "ton_exporter_scrapes_served_total") + 1,
+            sample_value(later.body, "ton_exporter_scrapes_served_total"));
+  // A stale snapshot is still a whole exposition.
+  ASSERT_TRUE(has_line(later.body, "ton_stub_probe_total 7.000000"));
+}
+
+TEST(MetricsExporter, AnswersServiceUnavailableBeforeTheFirstRender) {
+  ExporterUnderTest exporter{/* blocked = */ true};  // no render can ever complete
+  auto reply = exporter.scrape_until([](const Reply &r) { return r.code == 503; }).move_as_ok();
+  ASSERT_TRUE(reply.body.find("ton_") == std::string::npos);
+
+  // Still 503 a render period later: this is the missing snapshot, not a race with start-up.
+  exporter.pump(::ton::PrometheusExporter::RENDER_PERIOD + 0.2);
+  ASSERT_EQ(503, exporter.scrape().move_as_ok().code);
 }
 
 }  // namespace

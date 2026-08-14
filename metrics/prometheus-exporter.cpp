@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: LGPL-2.0-or-later
  */
 
+#include <chrono>
+
 #include "td/actor/coro_utils.h"
 #include "td/utils/ThreadSafeCounter.h"
+#include "td/utils/Time.h"
+#include "td/utils/port/Clocks.h"
 
 #include "prometheus-exporter.h"
 
@@ -32,10 +36,22 @@ void PrometheusExporter::listen(td::IPAddress addr) {
   CHECK(http_.empty());
   auto callback = std::make_unique<HttpCallback>(actor_id(this));
   http_ = td::actor::create_actor<http::HttpServer>(PSTRING() << "HTTP@" << addr, addr, std::move(callback));
+  // Rendering starts here, not in start_up(): a gather fans out over every peer pair, connection and
+  // overlay, and an exporter that was never told to listen has nobody to render for.
+  alarm_timestamp() = td::Timestamp::now();
 }
 
 void PrometheusExporter::start_up() {
   add(actor_id(this), &PrometheusExporter::collect);
+}
+
+void PrometheusExporter::alarm() {
+  alarm_timestamp() = td::Timestamp::in(RENDER_PERIOD);
+  if (rendering_) {
+    return;  // the previous gather is still running; its delay is what the age gauge reports
+  }
+  rendering_ = true;
+  render().start().detach("prometheus render");
 }
 
 td::actor::Task<metrics::MetricSet> PrometheusExporter::gather() {
@@ -65,41 +81,32 @@ void PrometheusExporter::PerfCounters::collect(metrics::Context ctx) const {
   emit_perf_family(ctx.with_name("op_ticks"), "duration");
 }
 
-td::actor::Task<> PrometheusExporter::collect_and_respond() {
+td::actor::Task<> PrometheusExporter::render() {
   auto started_at = td::UTCClock::now();
+  stats_.collections.inc();
   stats_.last_collection_timestamp.set(started_at);
-  // Wrapped, not propagated: a collector that fails must not leave the single flight held and the
-  // waiting scrapers unanswered, which would wedge this endpoint for good.
+  // Wrapped, not propagated: a collector that fails must not leave the flight held, which would
+  // freeze the published snapshot for good.
   auto r_set = co_await gather().wrap();
-
-  // Taken only now, so a scrape that arrived mid-gather is served by this flight instead of starting
-  // its own; emptying the queue is what releases the flight, hence nothing may suspend below.
-  std::vector<http::ResponsePromise> waiting;
-  waiting.swap(waiting_);
+  rendering_ = false;
 
   if (r_set.is_error()) {
     LOG(ERROR) << "failed to collect metrics: " << r_set.error();
-    for (auto &promise : waiting) {
-      http::answer_error(http::status_internal_server_error, "", std::move(promise));
-    }
     co_return {};
   }
-
-  auto body = metrics::Exposition{.main_set = r_set.move_as_ok()}.render();
+  // Stored without the exposition's terminator, so the serve-time samples can still go inside it.
+  snapshot_ = Snapshot{.body = r_set.move_as_ok().render(), .rendered_at_unix = td::Clocks::system()};
   stats_.last_collection_duration.set(td::UTCClock::now() - started_at);
-  for (auto &promise : waiting) {
-    // Built, filled and completed before the connection actor is handed it: the payload is never
-    // shared while still mutable, so there is nothing for the two actors to race over.
-    auto response = http::HttpResponse::create("HTTP/1.1", 200, "OK", false, false).move_as_ok();
-    response->add_header({"Transfer-Encoding", "Chunked"});
-    response->add_header({"Content-Type", "application/openmetrics-text; version=1.0.0; charset=utf-8"});
-    response->complete_parse_header();
-    auto payload = response->create_empty_payload().move_as_ok();
-    payload->add_chunk(td::BufferSlice{body});
-    payload->complete_parse();
-    promise.set_value(std::pair{std::move(response), std::move(payload)});
-  }
   co_return {};
+}
+
+std::string PrometheusExporter::serve_time_tail(double age) const {
+  using Seconds = std::chrono::duration<double>;
+  metrics::Sink sink;
+  auto exporter = metrics::Context{sink}.with_name(prefix_).with_name("exporter");
+  exporter.collect(metrics::Gauge<Seconds>{Seconds{age}}, "snapshot_age");
+  exporter.collect(metrics::Counter{scrapes_served_}, "scrapes_served");
+  return metrics::Exposition{.main_set = std::move(sink).build()}.render();
 }
 
 void PrometheusExporter::on_request(RequestPtr request, PayloadPtr payload, http::ResponsePromise promise) {
@@ -111,13 +118,25 @@ void PrometheusExporter::on_request(RequestPtr request, PayloadPtr payload, http
     http::answer_error(http::status_method_not_allowed, "", std::move(promise));
     return;
   }
-
-  stats_.collections.inc();
-  bool idle = waiting_.empty();
-  waiting_.push_back(std::move(promise));
-  if (idle) {
-    collect_and_respond().start().detach("prometheus collect");
+  if (!snapshot_.has_value()) {
+    // Nothing has been rendered yet. Saying so at once is better than holding the scrape open.
+    http::answer_error(http::status_service_unavailable, "", std::move(promise));
+    return;
   }
+
+  ++scrapes_served_;
+  auto body = snapshot_->body + serve_time_tail(td::Clocks::system() - snapshot_->rendered_at_unix);
+
+  // Built, filled and completed before the connection actor is handed it: the payload is never
+  // shared while still mutable, so there is nothing for the two actors to race over.
+  auto response = http::HttpResponse::create("HTTP/1.1", 200, "OK", false, false).move_as_ok();
+  response->add_header({"Transfer-Encoding", "Chunked"});
+  response->add_header({"Content-Type", "application/openmetrics-text; version=1.0.0; charset=utf-8"});
+  response->complete_parse_header();
+  auto response_payload = response->create_empty_payload().move_as_ok();
+  response_payload->add_chunk(td::BufferSlice{body});
+  response_payload->complete_parse();
+  promise.set_value(std::pair{std::move(response), std::move(response_payload)});
 }
 
 }  // namespace ton
