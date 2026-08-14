@@ -1010,31 +1010,28 @@ TEST(Metrics, BlockProcessingMetricsRenderAndClamp) {
       "collation_ext_messages_total{chain=\"shard\",result=\"error\",outcome=\"skipped_backpressure\"} 0.000000\n"
       "collation_ext_messages_total{chain=\"shard\",result=\"error\",outcome=\"included\"} 0.000000\n"
       "collation_ext_messages_total{chain=\"shard\",result=\"error\",outcome=\"rejected\"} 17.000000\n"
+      "# TYPE collation_elapsed_seconds counter\n"
+      "collation_elapsed_seconds_total{chain=\"master\",first=\"0\"} 0.000000\n"
+      "collation_elapsed_seconds_total{chain=\"master\",first=\"1\"} 0.000000\n"
+      "collation_elapsed_seconds_total{chain=\"shard\",first=\"0\"} 0.000000\n"
+      "collation_elapsed_seconds_total{chain=\"shard\",first=\"1\"} 0.000000\n"
       "# TYPE collation_transactions counter\n"
       "collation_transactions_total{chain=\"master\",first=\"0\"} 0.000000\n"
       "collation_transactions_total{chain=\"master\",first=\"1\"} 3.000000\n"
       "collation_transactions_total{chain=\"shard\",first=\"0\"} 0.000000\n"
       "collation_transactions_total{chain=\"shard\",first=\"1\"} 0.000000\n"
       "# TYPE collation_gas counter\n"
-      "collation_gas_total{chain=\"master\",first=\"0\"} 0.000000\n"
-      "collation_gas_total{chain=\"master\",first=\"1\"} 0.000000\n"
-      "collation_gas_total{chain=\"shard\",first=\"0\"} 21.000000\n"
-      "collation_gas_total{chain=\"shard\",first=\"1\"} 0.000000\n"
+      "collation_gas_total{chain=\"master\"} 0.000000\n"
+      "collation_gas_total{chain=\"shard\"} 21.000000\n"
       "# TYPE collation_block_bytes counter\n"
-      "collation_block_bytes_total{chain=\"master\",first=\"0\"} 0.000000\n"
-      "collation_block_bytes_total{chain=\"master\",first=\"1\"} 0.000000\n"
-      "collation_block_bytes_total{chain=\"shard\",first=\"0\"} 0.000000\n"
-      "collation_block_bytes_total{chain=\"shard\",first=\"1\"} 0.000000\n"
+      "collation_block_bytes_total{chain=\"master\"} 0.000000\n"
+      "collation_block_bytes_total{chain=\"shard\"} 0.000000\n"
       "# TYPE collation_collated_data_bytes counter\n"
-      "collation_collated_data_bytes_total{chain=\"master\",first=\"0\"} 0.000000\n"
-      "collation_collated_data_bytes_total{chain=\"master\",first=\"1\"} 0.000000\n"
-      "collation_collated_data_bytes_total{chain=\"shard\",first=\"0\"} 0.000000\n"
-      "collation_collated_data_bytes_total{chain=\"shard\",first=\"1\"} 0.000000\n"
+      "collation_collated_data_bytes_total{chain=\"master\"} 0.000000\n"
+      "collation_collated_data_bytes_total{chain=\"shard\"} 0.000000\n"
       "# TYPE collation_ext_messages_offered counter\n"
-      "collation_ext_messages_offered_total{chain=\"master\",first=\"0\"} 0.000000\n"
-      "collation_ext_messages_offered_total{chain=\"master\",first=\"1\"} 0.000000\n"
-      "collation_ext_messages_offered_total{chain=\"shard\",first=\"0\"} 0.000000\n"
-      "collation_ext_messages_offered_total{chain=\"shard\",first=\"1\"} 0.000000\n"
+      "collation_ext_messages_offered_total{chain=\"master\"} 0.000000\n"
+      "collation_ext_messages_offered_total{chain=\"shard\"} 0.000000\n"
       "# TYPE collation_out_queue_size gauge\n"
       "collation_out_queue_size{chain=\"master\"} 0.000000\n"
       "collation_out_queue_size{chain=\"shard\"} 4096.000000\n"
@@ -1161,39 +1158,36 @@ TEST(Metrics, BlockProcessingDurationHistogramMergesAndBoundsCardinality) {
 
   auto out = render(total, "");
   ASSERT_EQ(1u, count_of(out, "# TYPE block_processing_duration_seconds histogram\n"));
-  // Fixed cardinality: collation is chain * result * first * clock = 2 * 2 * 2 * 3 cells and
-  // validation is chain * result * clock = 2 * 2 * 3. There is no phase axis on this family, so
-  // adding new detailed timers does not multiply histogram series.
-  ASSERT_EQ(36u, count_of(out, "block_processing_duration_seconds_count{"));
-  ASSERT_EQ(36u * 17u, count_of(out, "block_processing_duration_seconds_bucket{"));
-  ASSERT_EQ(24u, count_of(out, "block_processing_duration_seconds_count{operation=\"collate\""));
+  // Fixed cardinality: operation * chain * result * clock = 2 * 2 * 2 * 3 cells. There is no phase
+  // and no window-slot axis on this family, so neither new detailed timers nor the first-in-window
+  // split multiplies histogram series.
+  ASSERT_EQ(24u, count_of(out, "block_processing_duration_seconds_count{"));
+  ASSERT_EQ(24u * 17u, count_of(out, "block_processing_duration_seconds_bucket{"));
+  ASSERT_EQ(12u, count_of(out, "block_processing_duration_seconds_count{operation=\"collate\""));
   ASSERT_EQ(12u, count_of(out, "block_processing_duration_seconds_count{operation=\"validate\""));
 
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"0\",clock=\"elapsed\"} 2.000000"));
-  ASSERT_TRUE(has_line(out,
-                       "block_processing_duration_seconds_count{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"1\",clock=\"elapsed\"} 0.000000"));
+                       "clock=\"elapsed\"} 2.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"0\",clock=\"elapsed\"} 0.703000"));
+                       "clock=\"elapsed\"} 0.703000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_bucket{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"0\",clock=\"elapsed\",le=\"0.005\"} 1.000000"));
+                       "clock=\"elapsed\",le=\"0.005\"} 1.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_bucket{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"0\",clock=\"elapsed\",le=\"1\"} 2.000000"));
+                       "clock=\"elapsed\",le=\"1\"} 2.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"0\",clock=\"real\"} 1.220000"));
+                       "clock=\"real\"} 1.220000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_sum{operation=\"collate\",chain=\"master\",result=\"ok\","
-                       "first=\"0\",clock=\"cpu\"} 0.401000"));
+                       "clock=\"cpu\"} 0.401000"));
   ASSERT_TRUE(
       has_line(out,
                "block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"master\",result=\"ok\","
-               "first=\"0\",clock=\"elapsed\"} 0.700000"));
+               "clock=\"elapsed\"} 0.700000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_phase_recent_max_seconds{operation=\"collate\",chain=\"master\",result=\"ok\","
                        "phase=\"preinit\",clock=\"real\"} 0.010000"));
@@ -1226,13 +1220,13 @@ TEST(Metrics, BlockProcessingDropsNonFiniteTimerSamplesIndependently) {
   auto out = render(metrics, "");
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                       "first=\"1\",clock=\"elapsed\"} 0.000000"));
+                       "clock=\"elapsed\"} 0.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                       "first=\"1\",clock=\"real\"} 0.000000"));
+                       "clock=\"real\"} 0.000000"));
   ASSERT_TRUE(has_line(out,
                        "block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                       "first=\"1\",clock=\"cpu\"} 1.000000"));
+                       "clock=\"cpu\"} 1.000000"));
   ASSERT_TRUE(out.find("block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
                        "phase=\"total\",clock=\"elapsed\"") == std::string::npos);
   ASSERT_TRUE(out.find("block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
@@ -1240,9 +1234,10 @@ TEST(Metrics, BlockProcessingDropsNonFiniteTimerSamplesIndependently) {
   ASSERT_TRUE(has_line(out,
                        "block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
                        "phase=\"total\",clock=\"cpu\"} 0.250000"));
+  ASSERT_TRUE(has_line(out, "collation_elapsed_seconds_total{chain=\"shard\",first=\"1\"} 0.000000"));
 }
 
-TEST(Metrics, BlockProcessingSplitsFirstInWindowCollationsOnly) {
+TEST(Metrics, BlockProcessingSplitsFirstInWindowCountersOnly) {
   BlockProcessingMetrics metrics;
   metrics.add_collation(BlockChain::shard, BlockResult::ok, FirstInWindow::yes, 0.4, {.real = 0.4, .cpu = 0.2}, 0.0);
   metrics.add_collation(BlockChain::shard, BlockResult::ok, FirstInWindow::no, 0.02, {.real = 0.02, .cpu = 0.01}, 0.0);
@@ -1252,36 +1247,27 @@ TEST(Metrics, BlockProcessingSplitsFirstInWindowCollationsOnly) {
   metrics.add_validation(BlockChain::shard, BlockResult::ok, 0.05, {.real = 0.05, .cpu = 0.03}, 0.05);
 
   auto out = render(metrics, "ton");
+  // The window-slot panel divides these two families by the collated-block counter, cell by cell.
+  // Only successful attempts accumulate, so the failed 0.3 s collation stays out of the mean.
+  ASSERT_TRUE(has_line(out, "ton_collation_elapsed_seconds_total{chain=\"shard\",first=\"1\"} 0.400000"));
+  ASSERT_TRUE(has_line(out, "ton_collation_elapsed_seconds_total{chain=\"shard\",first=\"0\"} 0.020000"));
   ASSERT_TRUE(has_line(out, "ton_collation_transactions_total{chain=\"shard\",first=\"1\"} 90.000000"));
   ASSERT_TRUE(has_line(out, "ton_collation_transactions_total{chain=\"shard\",first=\"0\"} 10.000000"));
-  ASSERT_TRUE(has_line(out, "ton_collation_gas_total{chain=\"shard\",first=\"1\"} 900.000000"));
-  ASSERT_TRUE(has_line(out, "ton_collation_gas_total{chain=\"shard\",first=\"0\"} 100.000000"));
+  // Everything else keeps the unsplit label set: the remaining workload counters sum both slots,
+  // and the duration histogram and its recent-max twin pool them.
+  ASSERT_TRUE(has_line(out, "ton_collation_gas_total{chain=\"shard\"} 1000.000000"));
   ASSERT_TRUE(
       has_line(out,
                "ton_block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-               "first=\"1\",clock=\"elapsed\"} 1.000000"));
-  ASSERT_TRUE(
-      has_line(out,
-               "ton_block_processing_duration_seconds_count{operation=\"collate\",chain=\"shard\",result=\"ok\","
-               "first=\"0\",clock=\"elapsed\"} 1.000000"));
+               "clock=\"elapsed\"} 2.000000"));
   ASSERT_TRUE(has_line(out,
                        "ton_block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"shard\","
-                       "result=\"ok\",first=\"1\",clock=\"elapsed\"} 0.400000"));
-  ASSERT_TRUE(has_line(out,
-                       "ton_block_processing_duration_recent_max_seconds{operation=\"collate\",chain=\"shard\","
-                       "result=\"ok\",first=\"0\",clock=\"elapsed\"} 0.020000"));
-  // Validation shares the family but never carries the window-slot axis, and the phase families
-  // stay unsplit for both operations.
+                       "result=\"ok\",clock=\"elapsed\"} 0.400000"));
   ASSERT_TRUE(has_line(out,
                        "ton_block_processing_duration_seconds_count{operation=\"validate\",chain=\"shard\","
                        "result=\"ok\",clock=\"elapsed\"} 1.000000"));
-  ASSERT_EQ(0u, count_of(out, "operation=\"validate\",chain=\"shard\",result=\"ok\",first="));
-  ASSERT_EQ(0u, count_of(out,
-                         "ton_block_processing_seconds_total{operation=\"collate\",chain=\"shard\",result=\"ok\","
-                         "first="));
-  ASSERT_EQ(0u, count_of(out,
-                         "ton_block_processing_phase_recent_max_seconds{operation=\"collate\",chain=\"shard\","
-                         "result=\"ok\",first="));
+  // Two families, four cells each: nothing else in this exposition carries the axis.
+  ASSERT_EQ(8u, count_of(out, "first=\""));
 }
 
 TEST(Metrics, BlockProcessingOutQueueKeepsDepthAndSumsProgress) {
@@ -1328,6 +1314,7 @@ TEST(MetricsGolden, BlockProcessing) {
                 "ton_block_processing_duration_recent_max_seconds gauge",
                 "ton_block_processing_phase_recent_max_seconds gauge",
                 "ton_collation_ext_messages counter",
+                "ton_collation_elapsed_seconds counter",
                 "ton_collation_transactions counter",
                 "ton_collation_gas counter",
                 "ton_collation_block_bytes counter",
@@ -1355,9 +1342,11 @@ TEST(Metrics, ConsensusRoundFoldsConsecutiveMarks) {
   ASSERT_TRUE(
       has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"collate\",le=\"0.025\"} 1.000000"));
   ASSERT_TRUE(
-      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"collate\",le=\"0.01\"} 0.000000"));
+      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"collate\",le=\"0.005\"} 0.000000"));
   ASSERT_TRUE(
-      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"validate\",le=\"0.05\"} 1.000000"));
+      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"validate\",le=\"0.1\"} 1.000000"));
+  ASSERT_TRUE(
+      has_line(out, "ton_consensus_stage_seconds_bucket{chain=\"shard\",stage=\"validate\",le=\"0.025\"} 0.000000"));
   ASSERT_TRUE(has_line(out, "ton_consensus_stage_seconds_sum{chain=\"shard\",stage=\"apply\"} 0.010000"));
   // Every stage of a complete round is observed exactly once, and only on its own chain.
   ASSERT_EQ(9u, count_of(out, "ton_consensus_stage_seconds_count{chain=\"shard\",stage=\""));
@@ -1469,6 +1458,26 @@ TEST(Metrics, ConsensusSlotMarksPreserveBothSidesOfSlotZero) {
   ASSERT_TRUE(has_line(out,
                        "ton_consensus_collator_slot_mark_recent_max_seconds{chain=\"shard\","
                        "mark=\"collate_finish\",side=\"after\"} 0.300000"));
+}
+
+TEST(Metrics, ConsensusExportsOnlyTheConsumedSlotMarks) {
+  ConsensusMetrics metrics;
+  // The collector walks every round mark; only the five the dashboards read reach an exposition.
+  for (size_t mark = 0; mark < LabelDomainOf<ConsensusMark>::size; ++mark) {
+    metrics.observe_slot_mark(BlockChain::shard, static_cast<ConsensusMark>(mark), 0.2);
+  }
+
+  auto out = render(metrics, "ton");
+  for (auto kept : {"collate_start", "collate_finish", "validation_finish", "finalize_cert", "apply"}) {
+    ASSERT_TRUE(has_line(out, PSTRING() << "ton_consensus_collator_slot_mark_seconds_count{chain=\"shard\",mark=\""
+                                        << kept << "\",side=\"after\"} 1.000000"));
+  }
+  for (auto dropped : {"candidate_received", "validation_start", "notarize_vote", "notarize_cert", "finalize_vote"}) {
+    ASSERT_EQ(0u, count_of(out, PSTRING() << "mark=\"" << dropped << "\""));
+  }
+  // 2 chains * 5 marks * 2 sides, and the observation is not silently folded into another cell.
+  ASSERT_EQ(20u, count_of(out, "ton_consensus_collator_slot_mark_seconds_count{"));
+  ASSERT_EQ(20u * 12u, count_of(out, "ton_consensus_collator_slot_mark_seconds_bucket{"));
 }
 
 TEST(MetricsGolden, Consensus) {
@@ -1863,10 +1872,8 @@ TEST(MetricsExporter, ServesRenderedSnapshotWithServeTimeTelemetry) {
   ASSERT_TRUE(has_line(reply.body, "ton_stub_probe_total 7.000000"));
   ASSERT_TRUE(has_line(reply.body, "# TYPE ton_exporter_snapshot_age_seconds gauge"));
   ASSERT_TRUE(sample_value(reply.body, "ton_exporter_snapshot_age_seconds") >= 0.0);
-  // The serve-time samples belong inside the exposition, so its terminator stays last.
+  // The serve-time sample belongs inside the exposition, so its terminator stays last.
   ASSERT_TRUE(reply.body.ends_with("# EOF\n"));
-  // Counted where it is answered, and this is the first scrape served from a snapshot.
-  ASSERT_EQ(1.0, sample_value(reply.body, "ton_exporter_scrapes_served_total"));
 }
 
 TEST(MetricsExporter, StaleSnapshotIsStillServedAndSaysSo) {
@@ -1888,8 +1895,6 @@ TEST(MetricsExporter, StaleSnapshotIsStillServedAndSaysSo) {
   ASSERT_EQ(200, later.code);
   ASSERT_TRUE(sample_value(later.body, "ton_exporter_snapshot_age_seconds") >
               sample_value(pinned.body, "ton_exporter_snapshot_age_seconds"));
-  ASSERT_EQ(sample_value(pinned.body, "ton_exporter_scrapes_served_total") + 1,
-            sample_value(later.body, "ton_exporter_scrapes_served_total"));
   // A stale snapshot is still a whole exposition.
   ASSERT_TRUE(has_line(later.body, "ton_stub_probe_total 7.000000"));
 }

@@ -31,9 +31,9 @@ namespace ton::metrics {
 TON_METRIC_DEFINE_LABEL(ConsensusStage, "stage", CONSENSUS_STAGE_LIST)
 #undef CONSENSUS_STAGE_LIST
 
-// Absolute event positions in the local collator's view are exported as paired non-negative
-// histograms against slot zero. The order intentionally matches ConsensusRoundMarks, so the
-// collector can walk both without a second mapping table.
+// Every event position in the local collator's view of a slot. The order intentionally matches
+// ConsensusRoundMarks, so the collector can walk both without a second mapping table: this is the
+// index domain of a round's mark array, not the exported label domain.
 #define CONSENSUS_MARK_LIST(F) \
   F(collate_start)             \
   F(collate_finish)            \
@@ -47,6 +47,32 @@ TON_METRIC_DEFINE_LABEL(ConsensusStage, "stage", CONSENSUS_STAGE_LIST)
   F(apply)
 TON_METRIC_DEFINE_LABEL(ConsensusMark, "mark", CONSENSUS_MARK_LIST)
 #undef CONSENSUS_MARK_LIST
+
+// The marks whose absolute position is exported as paired non-negative histograms against slot zero:
+// the timeline and finality panels read exactly these five, and each one costs 2 chains * 2 sides of
+// histogram. The intervals around the other five stay visible as stages, which are far cheaper.
+#define CONSENSUS_EXPORTED_MARK_LIST(F) \
+  F(collate_start)                      \
+  F(collate_finish)                     \
+  F(validation_finish)                  \
+  F(finalize_cert)                      \
+  F(apply)
+TON_METRIC_DEFINE_LABEL(ConsensusExportedMark, "mark", CONSENSUS_EXPORTED_MARK_LIST)
+
+// Unexported marks are dropped here, not at the fold site: the consensus collector walks a round's
+// whole mark array and has no business knowing which positions we publish.
+inline constexpr std::optional<ConsensusExportedMark> exported_consensus_mark(ConsensusMark mark) {
+#define TON_EXPORTED_MARK_CASE_(name) \
+  case ConsensusMark::name:           \
+    return ConsensusExportedMark::name;
+  switch (mark) {
+    CONSENSUS_EXPORTED_MARK_LIST(TON_EXPORTED_MARK_CASE_)
+    default:
+      return std::nullopt;
+  }
+#undef TON_EXPORTED_MARK_CASE_
+}
+#undef CONSENSUS_EXPORTED_MARK_LIST
 
 #define SLOT_SIDE_LIST(F) \
   F(before)               \
@@ -75,9 +101,13 @@ inline constexpr double kMaxConsensusSeconds = 3600.0;
 // Several consensus histograms intentionally observe zero (the opposite handoff/slot-mark side and
 // a reordered stage). A literal zero boundary prevents Prometheus from interpolating an all-zero
 // quantile inside the first positive bucket and drawing phantom latency.
-inline constexpr std::array<double, 19> kConsensusDurationBuckets = {0.0,  0.001, 0.0025, 0.005, 0.01,  0.025, 0.05,
-                                                                     0.1,  0.25,  0.5,    1.0,   2.5,   5.0,   10.0,
-                                                                     30.0, 60.0,  120.0,  300.0, 3600.0};
+//
+// Two regimes have to stay readable at p50/p95 with one bucket set: sub-slot positions and stages of
+// a few milliseconds up to a sub-second slot, and the seconds-to-minutes tail of a starved node. Ten
+// positive bounds cover both at roughly 4x steps; beyond the last one a quantile only reports "over
+// two minutes" and the exact retained maxima are what to read instead.
+inline constexpr std::array<double, 11> kConsensusDurationBuckets = {0.0, 0.001, 0.005, 0.025, 0.1,  0.25,
+                                                                     0.5, 1.0,   5.0,   30.0,  120.0};
 
 // Per-round timings, folded at events consensus already fires. A validator group accumulates a
 // delta and hands it to the validator manager, which owns the process-lifetime total: groups are
@@ -121,22 +151,24 @@ class ConsensusMetrics {
     }
   }
 
-  // Place one mark against slot zero without putting negative values into a Prometheus histogram.
+  // Place one exported mark against slot zero without putting negative values into a Prometheus
+  // histogram; a mark nothing reads is accepted and ignored.
   // Both sides receive an observation and exactly one side is zero. A signed mean is therefore
   // mean(side="after") - mean(side="before"). The same subtraction is valid for p50 because the
   // populations are identical and only one side can have a positive median; it is not valid for
   // higher quantiles. Each side also keeps its own zero-padded tail and exact recent maximum.
   void observe_slot_mark(BlockChain chain, ConsensusMark mark, double offset_seconds) {
-    if (!std::isfinite(offset_seconds)) {
+    auto exported = exported_consensus_mark(mark);
+    if (!exported || !std::isfinite(offset_seconds)) {
       return;
     }
     offset_seconds = std::clamp(offset_seconds, -kMaxConsensusSeconds, kMaxConsensusSeconds);
     const double before = std::max(-offset_seconds, 0.0);
     const double after = std::max(offset_seconds, 0.0);
-    slot_mark_.at(chain, mark, SlotSide::before).observe(before);
-    slot_mark_.at(chain, mark, SlotSide::after).observe(after);
-    slot_mark_recent_max_.at(chain, mark, SlotSide::before).observe(before);
-    slot_mark_recent_max_.at(chain, mark, SlotSide::after).observe(after);
+    slot_mark_.at(chain, *exported, SlotSide::before).observe(before);
+    slot_mark_.at(chain, *exported, SlotSide::after).observe(after);
+    slot_mark_recent_max_.at(chain, *exported, SlotSide::before).observe(before);
+    slot_mark_recent_max_.at(chain, *exported, SlotSide::after).observe(after);
   }
 
   void add_round(BlockChain chain, ConsensusRoundOutcome outcome) {
@@ -175,8 +207,8 @@ class ConsensusMetrics {
   Labeled<Histogram<kConsensusDurationBuckets>, BlockChain> slot_lead_;
   Labeled<RecentMax<>, BlockChain> slot_gap_recent_max_;
   Labeled<RecentMax<>, BlockChain> slot_lead_recent_max_;
-  Labeled<Histogram<kConsensusDurationBuckets>, BlockChain, ConsensusMark, SlotSide> slot_mark_;
-  Labeled<RecentMax<>, BlockChain, ConsensusMark, SlotSide> slot_mark_recent_max_;
+  Labeled<Histogram<kConsensusDurationBuckets>, BlockChain, ConsensusExportedMark, SlotSide> slot_mark_;
+  Labeled<RecentMax<>, BlockChain, ConsensusExportedMark, SlotSide> slot_mark_recent_max_;
   Labeled<RecentMax<>, BlockChain, ConsensusStage> stage_recent_max_;
   Labeled<Counter, BlockChain, ConsensusRoundOutcome> rounds_;
 };

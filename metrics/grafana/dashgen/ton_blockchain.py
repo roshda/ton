@@ -242,16 +242,8 @@ def collation_other_wait():
     return per_block(f"clamp_min(({elapsed}) - ({real}) - ({externals}), 0)")
 
 
-def first_window_duration(first):
-    """Mean end-to-end seconds per successful collation, by leader-window position."""
-    scope = sel(**JOB, operation="collate", chain=CHAIN, result="ok", clock="elapsed",
-                first=first)
-    return ratio(f"sum(rate(ton_block_processing_duration_seconds_sum{scope}[{RATE}]))",
-                 f"sum(rate(ton_block_processing_duration_seconds_count{scope}[{RATE}]))")
-
-
 def first_window_per_block(metric, first):
-    """Work per successfully collated block, by leader-window position."""
+    """Seconds or work per successfully collated block, by leader-window position."""
     made = summed(None, blocks(result="ok", first=first))
     spent = summed(None, f"rate({metric}{sel(**JOB, chain=CHAIN, first=first)}[{RATE}])")
     return f"{spent} / ({made} > 0)"
@@ -559,10 +551,12 @@ def external_message_rows(panels):
     ]
 
 
-# The at-a-glance row shows both chains side by side, so its panels pin a chain literal instead of
-# reading $chain. One builder per pair; the Chain selector still drives everything below the row.
+# The at-a-glance row shows both chains side by side, so its summary tables and slot timelines pin a
+# chain literal instead of reading $chain. One builder per pair; the two collate stacks between them
+# read $chain like everything below the row.
 PINNED_NOTE = ("deliberately ignores the Chain selector, so both chains stay visible at a glance; "
-          "Chain still drives the phase stacks below it and every collapsed diagnostic row. ")
+          "the summary tables and slot timelines of this row are chain-pinned pairs, while the two "
+          "collate stacks between them follow Chain, as does every collapsed diagnostic row. ")
 
 
 def collation_glance(chain, chain_name, *, id):
@@ -675,8 +669,9 @@ ROWS = [
                 "below it. Other work is total measured real time minus the named outer phases, "
                 "clamped at zero. Nested transaction and preliminary-storage timers are excluded "
                 "because adding them here would double count their parent phase. Hover one "
-                "timestamp for its complete breakdown. This pools rotating collators across the "
-                "selected job and intentionally ignores Instance."
+                "timestamp for its complete breakdown. Unlike the chain-pinned summary tables and "
+                "slot timelines of this row, this stack follows the Chain selector. It pools "
+                "rotating collators across the selected job and intentionally ignores Instance."
             ),
         ),
         stacked_timeseries(
@@ -693,7 +688,8 @@ ROWS = [
                 "measured total minus named outer phases, clamped at zero. This is CPU cost per "
                 "block, not host CPU utilization: compare it with real time above to distinguish "
                 "computation from blocking or descheduling. Nested timers are deliberately "
-                "excluded. The population is job-wide because collators rotate."
+                "excluded. Like the wall-time chart above, this stack follows the Chain selector "
+                "rather than pinning a chain. The population is job-wide because collators rotate."
             ),
         ),
         slot_timeline("master", "Masterchain", id=64),
@@ -1125,8 +1121,10 @@ ROWS = [
         ),
         chain_timeseries(
             "First slot vs steady state — ${chain:text}",
-            line("first in window: elapsed / collation", first_window_duration("1")),
-            line("steady state: elapsed / collation", first_window_duration("0")),
+            line("first in window: elapsed / collation",
+                 first_window_per_block("ton_collation_elapsed_seconds_total", "1")),
+            line("steady state: elapsed / collation",
+                 first_window_per_block("ton_collation_elapsed_seconds_total", "0")),
             line("first in window: transactions / block",
                  first_window_per_block("ton_collation_transactions_total", "1")),
             line("steady state: transactions / block",

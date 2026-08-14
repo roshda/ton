@@ -83,21 +83,19 @@ class PrometheusExporter final : public td::actor::Actor {
   // Gather once and publish the rendering as the snapshot every scrape is answered from.
   td::actor::Task<> render();
 
-  // The two samples that only exist at serve time — how stale the snapshot this scraper is getting
-  // is, and how many scrapes have been answered from one — plus the exposition's terminator.
+  // The only sample that exists at serve time — how stale the snapshot this scraper is getting is —
+  // plus the exposition's terminator.
   std::string serve_time_tail(double age) const;
 
   struct Stats {
     metrics::Gauge<td::uint64> collectors;
     metrics::Counter collections;
     metrics::Gauge<td::UTCClock::duration> last_collection_duration;
-    metrics::Gauge<td::UTCTime> last_collection_timestamp;
 
     void collect(metrics::Context ctx) const {
       ctx.collect(collectors, "collectors");
       ctx.collect(collections, "collections");
       ctx.collect(last_collection_duration, "last_collection_duration");
-      ctx.collect(last_collection_timestamp, "last_collection_timestamp");
     }
   };
 
@@ -120,7 +118,6 @@ class PrometheusExporter final : public td::actor::Actor {
   };
   // The exposition as of the last completed render; empty until the first one lands.
   std::optional<Snapshot> snapshot_;
-  td::uint64 scrapes_served_ = 0;
   // True exactly while a gather is in flight, so a wedged collector cannot pile up one render per
   // period behind itself.
   bool rendering_ = false;

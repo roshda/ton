@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import base64
 import fcntl
+import http.client
 import json
 import logging
 import math
@@ -658,7 +659,10 @@ def validate_args(args: argparse.Namespace) -> LocalNetConfig:
 
 
 def _git_revision(repo: Path) -> str:
-    """`<branch>@<short sha>` of the tree, or an empty string when git cannot say."""
+    """`<branch>@<short sha>` of the tree, or an empty string when git cannot say.
+
+    Blocking: every caller runs it off the event loop.
+    """
 
     def rev_parse(*flags: str) -> str | None:
         try:
@@ -668,7 +672,7 @@ def _git_revision(repo: Path) -> str:
                 text=True,
                 timeout=_ANNOTATION_TIMEOUT_S,
             )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError):
             return None
         return done.stdout.strip() if done.returncode == 0 else None
 
@@ -676,13 +680,13 @@ def _git_revision(repo: Path) -> str:
     return f"{branch}@{revision}" if branch and revision else ""
 
 
-def run_annotation_text(config: LocalNetConfig) -> str:
+async def run_annotation_text(config: LocalNetConfig) -> str:
     """What a run's annotation says: which net, how big, how loaded, and from which build."""
     text = (
         f"{config.net_dir.name}: {config.validators}v+{config.shard_validators}sv "
         f"rate={config.rate}"
     )
-    revision = _git_revision(config.repo)
+    revision = await asyncio.to_thread(_git_revision, config.repo)
     return f"{text} {revision}" if revision else text
 
 
@@ -692,6 +696,9 @@ class RunAnnotations:
     Never fatal and never retried: the first failure logs one warning and disables posting for the
     rest of the run. The run is a region opened at net-up and closed on shutdown, so a harness that
     is killed outright leaves the opening point behind rather than an unterminated region.
+
+    Every request is a blocking urlopen bounded by _ANNOTATION_TIMEOUT_S, handed to a worker thread
+    so a slow or dead Grafana cannot stall the nets this harness is supervising.
     """
 
     def __init__(self, url: str, headers: dict[str, str] | None):
@@ -713,7 +720,7 @@ class RunAnnotations:
         url = env.get("GRAFANA_URL", "http://127.0.0.1:3000")
         return cls(url, {"Authorization": credentials} if credentials else None)
 
-    def _request(self, path: str, payload: dict[str, object], *, method: str) -> object:
+    async def _request(self, path: str, payload: dict[str, object], *, method: str) -> object:
         if self._headers is None:
             return None
         request = urllib.request.Request(
@@ -722,45 +729,49 @@ class RunAnnotations:
             headers={"Content-Type": "application/json"} | self._headers,
             method=method,
         )
-        try:
+
+        def send() -> object:
             with urllib.request.urlopen(request, timeout=_ANNOTATION_TIMEOUT_S) as response:
                 return json.loads(response.read() or b"null")
-        except (OSError, ValueError) as error:
+
+        try:
+            return await asyncio.to_thread(send)
+        except (OSError, ValueError, http.client.HTTPException) as error:
             l.warning("no run annotations: %s %s failed (%s)", method, path, error)
             self._headers = None
             return None
 
-    def _post(self, text: str) -> object:
-        return self._request(
+    async def _post(self, text: str) -> object:
+        return await self._request(
             "/api/annotations",
             {"time": int(time.time() * 1000), "tags": [_ANNOTATION_TAG], "text": text},
             method="POST",
         )
 
-    def start(self, text: str) -> None:
+    async def start(self, text: str) -> None:
         """Open the run's region; without its id the run stays a point annotation."""
-        answer = self._post(text)
+        answer = await self._post(text)
         region = answer.get("id") if isinstance(answer, dict) else None
         self._region = region if isinstance(region, int) else None
 
-    def point(self, text: str) -> None:
-        self._post(text)
+    async def point(self, text: str) -> None:
+        _ = await self._post(text)
 
-    def finish(self) -> None:
+    async def finish(self) -> None:
         if self._region is None:
             return
         region, self._region = self._region, None
-        self._request(
+        _ = await self._request(
             f"/api/annotations/{region}",
             {"timeEnd": int(time.time() * 1000)},
             method="PATCH",
         )
 
-    def __enter__(self) -> "RunAnnotations":
+    async def __aenter__(self) -> "RunAnnotations":
         return self
 
-    def __exit__(self, *_: object) -> None:
-        self.finish()
+    async def __aexit__(self, *_: object) -> None:
+        await self.finish()
 
 
 async def _terminate_process(
@@ -917,8 +928,8 @@ async def _run_local_net(config: LocalNetConfig) -> int:
                         verbosity=config.verbosity,
                     )
                 )
-            with RunAnnotations.from_env(os.environ) as runs:
-                runs.start(run_annotation_text(config))
+            async with RunAnnotations.from_env(os.environ) as runs:
+                await runs.start(await run_annotation_text(config))
                 l.info("waiting for wc0 seqno >= 3")
                 async with asyncio.timeout(600):
                     await network.wait_block(workchain=0, shard=FULL_SHARD, seqno=3)
@@ -943,7 +954,7 @@ async def _run_local_net(config: LocalNetConfig) -> int:
                         config.rate,
                         config.chunk_s,
                     )
-                    runs.point(f"chunk {chunk}: rate={config.rate}")
+                    await runs.point(f"chunk {chunk}: rate={config.rate}")
                     await run_checked(
                         _bench_spam_command(config, endpoint, chunk=chunk, offset=offset),
                         description=f"message-load chunk {chunk}",

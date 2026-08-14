@@ -30,6 +30,12 @@ inline constexpr LabelEnum<BlockResult, 2> ton_metric_label(BlockResult) {
   return {"result", {{"ok", "error"}}};
 }
 
+#define TON_BLOCK_PROCESSING_OPERATION_LIST(F) \
+  F(collate)                                   \
+  F(validate)
+TON_METRIC_DEFINE_LABEL(BlockProcessingOperation, "operation", TON_BLOCK_PROCESSING_OPERATION_LIST)
+#undef TON_BLOCK_PROCESSING_OPERATION_LIST
+
 // Whether the collated block is the first slot of its producer's leader window: it inherits the
 // previous producer's backlog and cannot be pipelined behind our own previous collation.
 enum class FirstInWindow : size_t { no, yes };
@@ -54,9 +60,9 @@ TON_METRIC_DEFINE_LABEL(BlockProcessingClock, "clock", TON_BLOCK_PROCESSING_CLOC
 
 // Block totals need enough resolution for healthy sub-second work and enough range for the
 // one-minute collation/validation deadlines. Keeping this histogram at total-operation granularity
-// bounds it to (2 chains * 2 results * 2 window slots + 2 chains * 2 results) * 3 clocks = 36
-// histogram cells (684 classic bucket/sum/count series) per exporter; the many detailed phase
-// counters deliberately stay cumulative-only, and only collation carries the window-slot axis.
+// bounds it to 2 operations * 2 chains * 2 results * 3 clocks = 24 histogram cells (456 classic
+// bucket/sum/count series) per exporter; the many detailed phase counters deliberately stay
+// cumulative-only, and the window-slot axis lives on cheap counters instead.
 inline constexpr std::array<double, 16> kBlockProcessingDurationBuckets = {
     0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0};
 
@@ -230,10 +236,12 @@ class BlockProcessingMetrics {
     auto &cell = collation_[index(chain, result)];
     cell.total.add(elapsed, active);
     cell.wait_externals.add(wait_externals);
-    for_each_clock(elapsed, active, [&](BlockProcessingClock clock, double seconds) {
-      collation_duration_.at(chain, result, first, clock).observe(seconds);
-      collation_duration_recent_max_.at(chain, result, first, clock).observe(seconds);
-    });
+    if (result == BlockResult::ok) {
+      // Counted over exactly the attempts collated_blocks{result="ok"} counts, so dividing the two
+      // gives the mean duration per window slot without a window-slot axis on the histogram.
+      collation_elapsed_.at(chain, first).add(elapsed);
+    }
+    observe_duration(BlockProcessingOperation::collate, chain, result, elapsed, active);
   }
 
   void add_collation_phase(BlockChain chain, BlockResult result, CollationPhase phase,
@@ -247,10 +255,7 @@ class BlockProcessingMetrics {
     cell.total.add(elapsed, active);
     cell.active.add(active_elapsed);
     cell.waiting.add(elapsed - active_elapsed);
-    for_each_clock(elapsed, active, [&](BlockProcessingClock clock, double seconds) {
-      validation_duration_.at(chain, result, clock).observe(seconds);
-      validation_duration_recent_max_.at(chain, result, clock).observe(seconds);
-    });
+    observe_duration(BlockProcessingOperation::validate, chain, result, elapsed, active);
   }
 
   void add_validation_phase(BlockChain chain, BlockResult result, ValidationPhase phase,
@@ -273,10 +278,10 @@ class BlockProcessingMetrics {
 
   void add_collation_work(BlockChain chain, FirstInWindow first, const CollationWork &work) {
     collation_transactions_.at(chain, first).inc(work.transactions);
-    collation_gas_.at(chain, first).inc(work.gas);
-    collation_block_bytes_.at(chain, first).inc(work.block_bytes);
-    collation_collated_data_bytes_.at(chain, first).inc(work.collated_data_bytes);
-    collation_ext_messages_offered_.at(chain, first).inc(work.ext_messages_offered);
+    collation_gas_.at(chain).inc(work.gas);
+    collation_block_bytes_.at(chain).inc(work.block_bytes);
+    collation_collated_data_bytes_.at(chain).inc(work.collated_data_bytes);
+    collation_ext_messages_offered_.at(chain).inc(work.ext_messages_offered);
   }
 
   void add_collation_out_queue(BlockChain chain, const CollationOutQueue &queue) {
@@ -294,10 +299,9 @@ class BlockProcessingMetrics {
   }
 
   BlockProcessingMetrics &operator+=(const BlockProcessingMetrics &other) {
-    collation_duration_ += other.collation_duration_;
-    collation_duration_recent_max_ += other.collation_duration_recent_max_;
-    validation_duration_ += other.validation_duration_;
-    validation_duration_recent_max_ += other.validation_duration_recent_max_;
+    duration_ += other.duration_;
+    duration_recent_max_ += other.duration_recent_max_;
+    collation_elapsed_ += other.collation_elapsed_;
     collation_transactions_ += other.collation_transactions_;
     collation_gas_ += other.collation_gas_;
     collation_block_bytes_ += other.collation_block_bytes_;
@@ -336,9 +340,8 @@ class BlockProcessingMetrics {
         collect_validation(timing, chain, result, validation_[index(chain, result)]);
       }
     }
-    collect_operations(block_processing.with_name("duration_seconds"), collation_duration_, validation_duration_);
-    collect_operations(block_processing.with_name("duration_recent_max_seconds"), collation_duration_recent_max_,
-                       validation_duration_recent_max_);
+    block_processing.collect(duration_, "duration_seconds");
+    block_processing.collect(duration_recent_max_, "duration_recent_max_seconds");
     collect_phase_recent_max(block_processing, td::Clocks::monotonic());
 
     auto collation = ctx.with_name("collation");
@@ -356,6 +359,7 @@ class BlockProcessingMetrics {
       }
     }
 
+    collation.collect(collation_elapsed_, "elapsed_seconds");
     collation.collect(collation_transactions_, "transactions");
     collation.collect(collation_gas_, "gas");
     collation.collect(collation_block_bytes_, "block_bytes");
@@ -412,6 +416,11 @@ class BlockProcessingMetrics {
 
     bool touched() const {
       return touched_;
+    }
+
+    void collect(Context ctx) const {
+      ctx.open_family("counter", "total");
+      ctx.push(value_);
     }
 
     CumulativeDouble &operator+=(const CumulativeDouble &other) {
@@ -513,25 +522,19 @@ class BlockProcessingMetrics {
     }
   };
 
-  static void for_each_clock(double elapsed, const td::RealCpuTimer::Time &active, auto &&observe) {
-    auto clamp = [&](BlockProcessingClock clock, double seconds) {
-      if (std::isfinite(seconds)) {
-        observe(clock, std::max(seconds, 0.0));
+  void observe_duration(BlockProcessingOperation operation, BlockChain chain, BlockResult result, double elapsed,
+                        const td::RealCpuTimer::Time &active) {
+    auto observe = [&](BlockProcessingClock clock, double seconds) {
+      if (!std::isfinite(seconds)) {
+        return;
       }
+      seconds = std::max(seconds, 0.0);
+      duration_.at(operation, chain, result, clock).observe(seconds);
+      duration_recent_max_.at(operation, chain, result, clock).observe(seconds);
     };
-    clamp(BlockProcessingClock::elapsed, elapsed);
-    clamp(BlockProcessingClock::real, active.real);
-    clamp(BlockProcessingClock::cpu, active.cpu);
-  }
-
-  // Collation and validation share one family but not one label set: only collation is split by
-  // window slot. Rewinding to the family's slot lets the second operation append to the first.
-  static void collect_operations(Context family, const Collectable auto &collation,
-                                 const Collectable auto &validation) {
-    auto mark = family.mark();
-    collation.collect(family.with_label("operation", "collate"));
-    family.rewind(mark);
-    validation.collect(family.with_label("operation", "validate"));
+    observe(BlockProcessingClock::elapsed, elapsed);
+    observe(BlockProcessingClock::real, active.real);
+    observe(BlockProcessingClock::cpu, active.cpu);
   }
 
   static void push_phase_recent_max(Context ctx, std::string_view operation, BlockChain chain, BlockResult result,
@@ -641,16 +644,15 @@ class BlockProcessingMetrics {
 
   std::array<CollationCell, 4> collation_;
   std::array<ValidationCell, 4> validation_;
-  Labeled<Duration, BlockChain, BlockResult, FirstInWindow, BlockProcessingClock> collation_duration_;
-  Labeled<RecentMax<>, BlockChain, BlockResult, FirstInWindow, BlockProcessingClock> collation_duration_recent_max_;
-  Labeled<Duration, BlockChain, BlockResult, BlockProcessingClock> validation_duration_;
-  Labeled<RecentMax<>, BlockChain, BlockResult, BlockProcessingClock> validation_duration_recent_max_;
+  Labeled<Duration, BlockProcessingOperation, BlockChain, BlockResult, BlockProcessingClock> duration_;
+  Labeled<RecentMax<>, BlockProcessingOperation, BlockChain, BlockResult, BlockProcessingClock> duration_recent_max_;
   std::array<std::array<Counter, static_cast<size_t>(CollationExternalOutcome::count)>, 4> collation_external_;
+  Labeled<CumulativeDouble, BlockChain, FirstInWindow> collation_elapsed_;
   Labeled<Counter, BlockChain, FirstInWindow> collation_transactions_;
-  Labeled<Counter, BlockChain, FirstInWindow> collation_gas_;
-  Labeled<Counter, BlockChain, FirstInWindow> collation_block_bytes_;
-  Labeled<Counter, BlockChain, FirstInWindow> collation_collated_data_bytes_;
-  Labeled<Counter, BlockChain, FirstInWindow> collation_ext_messages_offered_;
+  Labeled<Counter, BlockChain> collation_gas_;
+  Labeled<Counter, BlockChain> collation_block_bytes_;
+  Labeled<Counter, BlockChain> collation_collated_data_bytes_;
+  Labeled<Counter, BlockChain> collation_ext_messages_offered_;
   std::array<td::uint64, 2> out_queue_size_{};
   std::array<Counter, 2> out_queue_cleaned_;
   std::array<Counter, 2> out_queue_processed_;

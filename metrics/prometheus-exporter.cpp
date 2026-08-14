@@ -84,7 +84,6 @@ void PrometheusExporter::PerfCounters::collect(metrics::Context ctx) const {
 td::actor::Task<> PrometheusExporter::render() {
   auto started_at = td::UTCClock::now();
   stats_.collections.inc();
-  stats_.last_collection_timestamp.set(started_at);
   // Wrapped, not propagated: a collector that fails must not leave the flight held, which would
   // freeze the published snapshot for good.
   auto r_set = co_await gather().wrap();
@@ -108,7 +107,6 @@ std::string PrometheusExporter::serve_time_tail(double age) const {
   auto root = metrics::Context{sink}.with_name(prefix_);
   auto exporter = root.with_name("exporter");
   exporter.collect(metrics::Gauge<Seconds>{Seconds{age}}, "snapshot_age");
-  exporter.collect(metrics::Counter{scrapes_served_}, "scrapes_served");
   return metrics::Exposition{.main_set = std::move(sink).build()}.render();
 }
 
@@ -127,7 +125,6 @@ void PrometheusExporter::on_request(RequestPtr request, PayloadPtr payload, http
     return;
   }
 
-  ++scrapes_served_;
   auto body = snapshot_->body + serve_time_tail(td::Clocks::system() - snapshot_->rendered_at_unix);
 
   // Built, filled and completed before the connection actor is handed it: the payload is never

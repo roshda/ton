@@ -1,8 +1,10 @@
 import asyncio
 import base64
+import http.client
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -292,7 +294,7 @@ class _FakeResponse:
 
 
 def _capture_annotations(
-    monkeypatch: pytest.MonkeyPatch, *, error: Exception | None = None
+    monkeypatch: pytest.MonkeyPatch, *, error: Exception | None = None, delay: float = 0.0
 ) -> list[dict[str, Any]]:
     """Record every annotation request the client makes instead of sending it."""
     calls: list[dict[str, Any]] = []
@@ -308,6 +310,7 @@ def _capture_annotations(
                 "content_type": request.get_header("Content-type"),
             }
         )
+        time.sleep(delay)  # blocking, exactly like the real call it stands in for
         if error is not None:
             raise error
         return _FakeResponse({"id": 77})
@@ -316,14 +319,17 @@ def _capture_annotations(
     return calls
 
 
-def test_run_annotations_post_a_region_a_chunk_point_and_an_end(
+@pytest.mark.asyncio
+async def test_run_annotations_post_a_region_a_chunk_point_and_an_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _capture_annotations(monkeypatch)
 
-    with run_local_net.RunAnnotations.from_env({"GRAFANA_URL": "http://grafana:3000/"}) as runs:
-        runs.start("net: 8v+8sv rate=20 main@abc1234")
-        runs.point("chunk 1: rate=20")
+    async with run_local_net.RunAnnotations.from_env(
+        {"GRAFANA_URL": "http://grafana:3000/"}
+    ) as runs:
+        await runs.start("net: 8v+8sv rate=20 main@abc1234")
+        await runs.point("chunk 1: rate=20")
 
     assert [call["method"] for call in calls] == ["POST", "POST", "PATCH"]
     assert [call["url"] for call in calls] == [
@@ -344,46 +350,102 @@ def test_run_annotations_post_a_region_a_chunk_point_and_an_end(
     assert set(end) == {"timeEnd"}
 
 
-def test_run_annotations_use_a_bearer_token_over_basic_auth(
+@pytest.mark.asyncio
+async def test_run_annotations_use_a_bearer_token_over_basic_auth(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _capture_annotations(monkeypatch)
 
-    run_local_net.RunAnnotations.from_env({"GRAFANA_TOKEN": "secret"}).point("run")
+    await run_local_net.RunAnnotations.from_env({"GRAFANA_TOKEN": "secret"}).point("run")
 
     assert [call["auth"] for call in calls] == ["Bearer secret"]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "env",
     [{"GRAFANA_URL": ""}, {"GRAFANA_AUTH": ""}, {"GRAFANA_AUTH": "", "GRAFANA_TOKEN": ""}],
 )
-def test_empty_grafana_environment_disables_annotations(
+async def test_empty_grafana_environment_disables_annotations(
     monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
 ) -> None:
     calls = _capture_annotations(monkeypatch)
 
-    with run_local_net.RunAnnotations.from_env(env) as runs:
-        runs.start("run")
-        runs.point("chunk 1: rate=20")
+    async with run_local_net.RunAnnotations.from_env(env) as runs:
+        await runs.start("run")
+        await runs.point("chunk 1: rate=20")
 
     assert calls == []
 
 
-def test_annotation_failure_is_swallowed_and_stops_further_posts(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (OSError("connection refused"), "connection refused"),
+        (http.client.BadStatusLine("not http at all"), "not http at all"),
+    ],
+)
+async def test_annotation_failure_is_swallowed_and_stops_further_posts(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    message: str,
 ) -> None:
-    calls = _capture_annotations(monkeypatch, error=OSError("connection refused"))
+    calls = _capture_annotations(monkeypatch, error=error)
 
     with caplog.at_level("WARNING"):
-        with run_local_net.RunAnnotations.from_env({}) as runs:
-            runs.start("run")
-            runs.point("chunk 1: rate=20")
+        async with run_local_net.RunAnnotations.from_env({}) as runs:
+            await runs.start("run")
+            await runs.point("chunk 1: rate=20")
 
     assert len(calls) == 1
     assert [record.getMessage() for record in caplog.records] == [
-        "no run annotations: POST /api/annotations failed (connection refused)"
+        f"no run annotations: POST /api/annotations failed ({message})"
     ]
+
+
+@pytest.mark.asyncio
+async def test_annotations_close_the_region_when_the_run_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The harness shuts down by cancelling its run task, and that must still close the region."""
+    calls = _capture_annotations(monkeypatch)
+    opened = asyncio.Event()
+
+    async def run() -> None:
+        async with run_local_net.RunAnnotations.from_env({}) as runs:
+            await runs.start("run")
+            opened.set()
+            _ = await asyncio.Event().wait()
+
+    task = asyncio.create_task(run())
+    _ = await opened.wait()
+    _ = task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert [call["method"] for call in calls] == ["POST", "PATCH"]
+
+
+@pytest.mark.asyncio
+async def test_annotations_never_block_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slow Grafana must cost the supervising loop nothing but a context switch."""
+    calls = _capture_annotations(monkeypatch, delay=0.2)
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0)
+            ticks += 1
+
+    ticker = asyncio.create_task(tick())
+    await run_local_net.RunAnnotations.from_env({}).point("run")
+    _ = ticker.cancel()
+
+    assert len(calls) == 1
+    assert ticks > 10  # a blocking urlopen would have let the ticker run zero times
 
 
 @pytest.mark.asyncio

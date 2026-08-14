@@ -54,16 +54,15 @@ a scrape learns that the numbers it is reading are old.
 
 So *scrape time* and *collection time* are different instants, up to one render period apart.
 Wherever a row below says a value is read, sampled or folded in "during the scrape", it means during
-the render that produced the body being served. Only the two exporter self-samples
-(`ton_exporter_snapshot_age_seconds`, `ton_exporter_scrapes_served_total`) are computed when the
-scrape is answered.
+the render that produced the body being served. Only one exporter self-sample
+(`ton_exporter_snapshot_age_seconds`) is computed when the scrape is answered.
 
 A render is **sequential**: `gather()` awaits `td::actor::ask(...)` on each collector one at a time,
 so the subsystems are sampled at slightly different instants and the exposition is not a consistent
 point-in-time snapshot across them. Only one render is ever in flight: if the previous one has not
 finished when the alarm fires, no second gather starts, and the delay shows up as snapshot age.
 
-Every scraper of a node is served the same rendered body (plus its own two serve-time samples) for
+Every scraper of a node is served the same rendered body (plus its own serve-time age sample) for
 as long as the snapshot lives, so concurrent or retrying scrapers cost nothing extra. The response
 and its payload are built, filled and completed before the connection actor is handed them, so the
 payload is never shared with the HTTP writer while it is still mutable and the two actors have
@@ -72,9 +71,9 @@ nothing to race over.
 A render that **fails** — any collector returning an error — is logged and dropped: the previous
 snapshot keeps being served and keeps ageing, and the next render is attempted one period later.
 `ton_exporter_last_collection_duration_seconds` is not updated on that path, while
-`ton_exporter_last_collection_timestamp_seconds` was already advanced before the gather started, so
-a node whose renders all fail keeps a perfectly fresh timestamp — the growing age gauge is what
-catches it (see *Is the exporter itself healthy?*).
+`ton_exporter_collections_total` was already incremented before the gather started, so a node whose
+renders all fail keeps counting renders it never published — the growing age gauge is what catches
+it (see *Is the exporter itself healthy?*).
 
 Values are cumulative snapshots; nothing here resets them. Three subsystems (ADNL peer pairs, RLDP2
 connections, overlays) accumulate counters on their own actor threads and merge deltas into a
@@ -89,9 +88,7 @@ process-wide aggregate during the render — see the notes in those sections.
 | `ton_exporter_collectors` | gauge | — | Registered collector callbacks: 7 in a full validator-engine, 6 when no DHT node is configured (which also drops the `ton_overlay_*` families, since the overlay manager is only created with one). |
 | `ton_exporter_collections_total` | counter | — | Renders started: one per render period, plus the one at start-up. A render that fails still counts, so `rate()` below 0.5/s means renders are being skipped because the previous gather had not finished. |
 | `ton_exporter_last_collection_duration_seconds` | gauge | — | Duration of the **previous** render (it is set after the current one is already serialized). How much of a render period collection itself costs. |
-| `ton_exporter_last_collection_timestamp_seconds` | gauge | — | Unix time at which the current render started, written before the gather runs. Compare with `time()` for a scraper-side view of collection staleness; `ton_exporter_snapshot_age_seconds` is the node-side one and needs no clock agreement. |
-| `ton_exporter_snapshot_age_seconds` | gauge | — | Computed when the scrape is answered: how long ago the body being served was rendered. Under 2 s on a healthy node; it grows without bound while collection is wedged or the scheduler has no CPU to spare, which is the node's own report that everything else in the response is that old. Always present while the endpoint answers at all. |
-| `ton_exporter_scrapes_served_total` | counter | — | Scrapes answered from a snapshot, counted at respond time and including the scrape carrying it (so the first one reads 1). 404, 405 and pre-first-render 503 answers are not counted — `ton_http_server_requests_total` counts every request. |
+| `ton_exporter_snapshot_age_seconds` | gauge | — | The only serve-time sample: how long ago the body being served was rendered. Measured on the node, so it needs no clock agreement with Prometheus. Under 2 s on a healthy node; it grows without bound while collection is wedged or the scheduler has no CPU to spare, which is the node's own report that everything else in the response is that old. Always present while the endpoint answers at all. Scrapes themselves are not counted here — `ton_http_server_requests_total{server="exporter"}` counts every request, including the 404, 405 and pre-first-render 503 answers. |
 | `ton_perf_ops_total` | counter | `op` | Executions of a `TD_PERF_COUNTER` site, read straight from the process-global registry on each render (its totals are already cumulative, so nothing is mirrored). `op` is the site name (`Ed25519_sign`, `Ed25519_verify_signature`, `cell_load`, `cell_store`, `raptor_solve`, …); a site registers on first execution, so one that has never run emits no series. |
 | `ton_perf_op_ticks_total` | counter | `op` | Raw `rdtsc` ticks elapsed between each instrumented operation's entry and exit. Blocking and descheduling are included, so this is not OS CPU time. Absolute values are machine-specific; divide by `ton_actor_ticks_per_second` per target to obtain elapsed seconds before deriving rates or averages. |
 
@@ -490,12 +487,13 @@ chain truth.
 | `ton_collated_blocks_total` | counter | `chain=master\|shard`, `result=ok\|error`, `first=0\|1` | Block collations attempted by this node, by outcome and window slot. Process-lifetime: resets to 0 on restart. All eight cells are always emitted; on a node that does not collate they stay 0. |
 | `ton_validated_blocks_total` | counter | `chain`, `result` | Block validations (candidate checks) by this node, same semantics; on a node that does not validate the cells stay 0. Validation has no window slot, so it carries no `first`. |
 | `ton_block_processing_seconds_total` | counter | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `phase`, `clock=elapsed\|real\|cpu` | Seconds accumulated in existing per-block timing statistics. `phase="total",clock="elapsed"` is end-to-end time; `real` and `cpu` expose instrumented work phases. Process-lifetime, reset on restart. Deliberately not split by `first`: doubling every phase cell is not worth it. |
-| `ton_block_processing_duration_seconds` | histogram | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `clock=elapsed\|real\|cpu`, plus `first=0\|1` on `operation="collate"` only | One whole-operation observation per attempt. `elapsed` is end-to-end wall time, `real` is attributed wall time and `cpu` is process CPU consumed. The fixed label set deliberately omits phase so event p50/p95/p99 remain affordable. Aggregate over `first` (`sum by (le)`) for the whole-node distribution; a bare selector now returns both window-slot series. |
+| `ton_block_processing_duration_seconds` | histogram | `operation=collate\|validate`, `chain=master\|shard`, `result=ok\|error`, `clock=elapsed\|real\|cpu` | One whole-operation observation per attempt. `elapsed` is end-to-end wall time, `real` is attributed wall time and `cpu` is process CPU consumed. The fixed label set deliberately omits phase and window slot so event p50/p95/p99 remain affordable: 24 cells, 456 series. |
 | `ton_block_processing_duration_recent_max_seconds` | gauge | same | Exact maximum whole-operation observation retained by each exporter for roughly 10–20 minutes. Two alternating ten-minute generations avoid scrape-side mutation; the value expires at a generation boundary and therefore falls in a cliff. |
 | `ton_block_processing_phase_recent_max_seconds` | gauge | `operation`, `chain`, `result`, `phase`, `clock=real\|cpu` | Exact retained maximum for each instrumented work phase, with the same roughly 10–20 minute semantics. This is the phase attribution companion to the bounded-cardinality total histogram. |
 | `ton_collation_ext_messages_total` | counter | `chain=master\|shard`, `result=ok\|error`, `outcome=filtered\|skipped_backpressure\|included\|rejected` | External messages dequeued by collation attempts. Outcomes partition the messages considered by each attempt; discarded automatic retries use `result="error"`. `included` means execution succeeded in that attempt, not that the message was applied on-chain; use `result="ok"` for completed candidates. Per-collator events: exactly one node emits per attempt, so `sum()` over the fleet is the chain-wide rate. |
+| `ton_collation_elapsed_seconds_total` | counter | `chain=master\|shard`, `first=0\|1` | End-to-end seconds spent in successful final collation attempts. Recorded over exactly the attempts `ton_collated_blocks_total{result="ok"}` counts, so dividing the two rates is the mean collation duration per window slot — the cheap replacement for a `first` axis on the duration histogram. Non-finite and negative samples are dropped, as everywhere else. |
 | `ton_collation_transactions_total` | counter | `chain=master\|shard`, `first=0\|1` | Transactions in successfully collated candidates. |
-| `ton_collation_gas_total` | counter | same | Gas used by successfully collated candidates. |
+| `ton_collation_gas_total` | counter | `chain=master\|shard` | Gas used by successfully collated candidates. |
 | `ton_collation_block_bytes_total` | counter | same | Serialized bytes in successfully collated candidates. |
 | `ton_collation_collated_data_bytes_total` | counter | same | Collated-data bytes in successfully collated candidates. |
 | `ton_collation_ext_messages_offered_total` | counter | same | External messages offered to successful final collation attempts. |
@@ -545,9 +543,11 @@ aborted the attempt. Execution attempts are the sum of `included` and `rejected`
 External outcomes and timing both include discarded intermediate retry attempts. All 16
 chain/result/outcome cells and both applied-message cells are emitted from boot, including zeros.
 
-The five collation-work families count only successful final attempts. Sum them across collators and
-divide by `rate(ton_collated_blocks_total{result="ok"})` for per-block values. All four chain/window-slot
-cells in each family are emitted from boot.
+The five collation-work families and `ton_collation_elapsed_seconds_total` count only successful final
+attempts, as do the out-queue, storage-cache, split and overload families below — a discarded retry
+never reaches them. Sum them across collators and divide by
+`rate(ton_collated_blocks_total{result="ok"})` for per-block values, matching `first` on both sides
+where the family carries it. Every cell of each family is emitted from boot.
 
 `first="1"` marks the first slot of the producer's leader window. That block cannot be pipelined
 behind our own previous collation and it absorbs whatever the previous producer left behind, so its
@@ -559,15 +559,17 @@ no leader window reports `first="0"`**: hardfork collation, `manager-disk`, and 
 non-simplex/legacy protocol path. On such a node every collation lands in the `first="0"` series, so
 read the split only on simplex validators/collators. Internal retries of one slot repeat the flag, so
 a failed first-in-window attempt and its retry both count under `first="1"`. The label is scoped to
-the collated-block counter, the five workload counters, and the collation half of the whole-operation
-duration histogram and its recent-max twin; per-phase families keep the unsplit label set.
+three cheap counters — the collated-block counter, `ton_collation_elapsed_seconds_total` and
+`ton_collation_transactions_total`: mean duration and mean transactions per slot position are what
+the split is read for, and paying for it in histogram cells or in every workload counter is not worth
+it. Everything else, including both duration families and every per-phase family, keeps the unsplit
+label set.
 
-The out-queue and storage-cache families count only successful final attempts, like the workload
-counters, so a discarded retry never double-counts them. `ton_collation_out_queue_skipped_total`
-deliberately does not mean "cleanup looked at it and kept it": the cleanup pass has no such tally —
-it deletes delivered messages and stops at the first undelivered one per neighbor — so the only honest
-skip counter in collation is the inbound-import one, which pairs exactly with
-`ton_collation_out_queue_processed_total`. Watch `_cleaned` against `ton_collation_out_queue_size`:
+`ton_collation_out_queue_skipped_total` deliberately does not mean "cleanup looked at it and kept it":
+the cleanup pass has no such tally — it deletes delivered messages and stops at the first undelivered
+one per neighbor — so the only honest skip counter in collation is the inbound-import one, which pairs
+exactly with `ton_collation_out_queue_processed_total`.
+Watch `_cleaned` against `ton_collation_out_queue_size`:
 a growing depth while cleanup keeps removing messages means neighbors are not consuming, and a
 growing depth with cleanup near zero means our own emission dominates. `ton_collation_overload_total{reason="out_msg_queue"}`
 marks the point where the depth forced a split decision.
@@ -594,13 +596,17 @@ churn of cc rotation. Nothing is measured on the consensus critical path beyond 
 | `ton_consensus_slot_lead_seconds` | histogram | `chain=master\|shard` | Handoff head start: how long the next slot's collation had already been running when slot *n*−1 completed locally. The other side of the same handoff — an explicit `0` where collation only started afterward, so the two families always have the same count. |
 | `ton_consensus_slot_gap_recent_max_seconds` | gauge | `chain=master\|shard` | Exact retained worst handoff dead time for roughly 10–20 minutes, kept per exporter for collator attribution. |
 | `ton_consensus_slot_lead_recent_max_seconds` | gauge | `chain=master\|shard` | Exact retained worst handoff head start with the same semantics. Draw it below zero; it may come from a different handoff than the worst gap. |
-| `ton_consensus_collator_slot_mark_seconds` | histogram | `chain=master\|shard`, `mark`, `side=before\|after` | Actual local-collator event position for a winning full-block candidate against the scheduled start of its target slot. Marks are `collate_start`, `collate_finish`, `candidate_received`, `validation_start`, `validation_finish`, `notarize_vote`, `notarize_cert`, `finalize_vote`, `finalize_cert`, and `apply`. A signed position is represented by two non-negative observations: `before=max(slot_start−event,0)` and `after=max(event−slot_start,0)`, so a signed mean is `mean(after)−mean(before)`. Both sides receive every event and the opposite side is explicitly zero-padded; the histogram has an exact `le="0"` bucket. Because the two populations are identical, `p50(after)−p50(before)` is also a valid signed median, but this does not generalize to p95. Empty, losing and abandoned candidates are excluded. This family is intentionally collator-local: remote validators do not carry the collator's authoritative slot zero. |
+| `ton_consensus_collator_slot_mark_seconds` | histogram | `chain=master\|shard`, `mark`, `side=before\|after` | Actual local-collator event position for a winning full-block candidate against the scheduled start of its target slot. Five marks are exported — `collate_start`, `collate_finish`, `validation_finish`, `finalize_cert` and `apply` — the ones the slot timeline and finality panels draw. A round still carries all ten timestamps (`candidate_received`, `validation_start`, `notarize_vote`, `notarize_cert` and `finalize_vote` too) and every stage between them is exported by `ton_consensus_stage_seconds`; only their absolute positions are dropped, because each costs 2 chains × 2 sides of histogram and nothing reads them. A signed position is represented by two non-negative observations: `before=max(slot_start−event,0)` and `after=max(event−slot_start,0)`, so a signed mean is `mean(after)−mean(before)`. Both sides receive every event and the opposite side is explicitly zero-padded; the histogram has an exact `le="0"` bucket. Because the two populations are identical, `p50(after)−p50(before)` is also a valid signed median, but this does not generalize to p95. Empty, losing and abandoned candidates are excluded. This family is intentionally collator-local: remote validators do not carry the collator's authoritative slot zero. |
 | `ton_consensus_collator_slot_mark_recent_max_seconds` | gauge | same | Exact retained maximum on each zero-padded side for roughly 10–20 minutes. Draw the `before` value below zero and the `after` value above zero; keep node labels until selecting the fleet worst. The two sides may come from different events and must not be subtracted into a fictitious signed maximum. |
 | `ton_consensus_rounds_total` | counter | `chain`, `outcome=accepted\|empty\|skipped` | How slots ended, as seen by this node: `accepted` — a candidate carrying a block was accepted; `empty` — the accepted candidate carried no block (the empty-block signature of a collator handoff); `skipped` — a skip certificate was observed for a slot. |
 
-All consensus histogram families use an exact zero bucket followed by duration buckets from 1 ms
-through 3600 s plus `+Inf`. The slot-mark family has 10 marks × 2 chains × 2 sides; the other
-families are `stage × chain` or one cell per chain. Every cell is emitted from boot, including zeros.
+All consensus histogram families use an exact zero bucket followed by ten duration bounds from 1 ms
+through 120 s plus `+Inf`, at roughly 4× steps: fine enough for the millisecond-to-sub-second regime
+of a healthy slot and coarse enough to keep a starved node's seconds-to-minutes tail on the same
+axis. Observations are still clamped to 3600 s, so anything past two minutes only shows up as `+Inf`
+and the exact `_recent_max_` gauges are what to read for those outliers. The slot-mark family has
+5 exported marks × 2 chains × 2 sides; the other families are `stage × chain` or one cell per chain.
+Every cell is emitted from boot, including zeros.
 
 **Clock boundary.** Every consensus event captures two local timestamps. `ts()` remains Unix time
 and is serialized unchanged into `consensus-trace` for log correlation; `monotonic_ts()` never
@@ -967,8 +973,8 @@ ton_actor_scheduler_current_execute_seconds > 5
 
 Alert on it only with a `for:` clause of several scrapes: a legitimately long batch (state
 serialization, a big collation) will trip a single sample. If it stays high while
-`ton_exporter_last_collection_timestamp_seconds` keeps advancing, the wedged worker is on another
-scheduler than the exporter's.
+`ton_exporter_snapshot_age_seconds` stays low, the wedged worker is on another scheduler than the
+exporter's.
 
 **Is the exporter itself healthy?** Since a scrape is answered from a snapshot, wedged collection no
 longer shows up as a failed scrape — it shows up as age (there is still no internal render deadline;
@@ -981,9 +987,10 @@ up{job="ton"} == 0                                              # not answering 
 ```
 
 Alert on both. The first arm covers a node whose collection stalled or whose every render fails while
-its endpoint still serves — including the case the old `time() - last_collection_timestamp` arm
+its endpoint still serves — including the case the retired `time() - last_collection_timestamp` arm
 missed, because the age is measured against the snapshot that was actually published rather than
-against the moment a gather started. It is computed on the node, so it needs no clock agreement
+against the moment a gather started. That timestamp gauge no longer exists: nothing exports a render
+start instant, and nothing needs one. The age is computed on the node, so it needs no clock agreement
 between the node and Prometheus; it goes silent once the stale series ages out of Prometheus's
 ~5 min lookback, which is exactly when the second arm takes over.
 
