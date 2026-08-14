@@ -190,8 +190,9 @@ def top_traffic(direction):
 # from the same expression. max by (job,
 # instance) normalises every node bool so a stray target label cannot leak into the severity sum.
 UP = f"max by (job, instance) (up{SEL})"
-EXPORT_AGE = (f"max by (job, instance) "
-              f"(time() - ton_exporter_last_collection_timestamp_seconds{SEL})")
+# Node-computed at serve time by the snapshot exporter: no clock-skew term, and a node whose
+# renders fail or starve keeps serving with a growing age — the most sensitive CPU-pressure canary.
+EXPORT_AGE = f"max by (job, instance) (ton_exporter_snapshot_age_seconds{SEL})"
 MC_AGE = f"max by (job, instance) (clamp_min(ton_masterchain_block_age_seconds{SEL}, 0))"
 SHARD_LAG = (f"max by (job, instance) (clamp_min(ton_masterchain_seqno{SEL}"
              f" - ton_shardclient_seqno{SEL}, 0))")
@@ -440,15 +441,16 @@ ROWS = [
         ),
         worst_node_stat(
             "Export age",
-            summed("job, instance",
-                   f"clamp_min(time() - ton_exporter_last_collection_timestamp_seconds{SEL}, 0)",
-                   agg="max"),
+            summed("job, instance", f"ton_exporter_snapshot_age_seconds{SEL}", agg="max"),
             id=6, drill=None, unit="s", decimals=0,
             thresholds=thresholds(("yellow", 60), ("red", 120)),
             description=(
-                "Worst time since a selected exporter began its latest collection attempt. If this "
-                "rises while Prometheus is reachable, collection is stale or wedged; a failed "
-                "gather still advances this timestamp, so use Targets down to detect that failure."
+                "Worst age of the metrics snapshot a selected exporter is serving, computed on the "
+                "node at scrape time. Normally at most the render period (2 s). Growth means the "
+                "node is too starved to collect and render on time, or every render is failing, "
+                "while scrapes still answer from the stale snapshot - the most sensitive CPU "
+                "pressure signal we have. The exporter stale triage condition fires from the same "
+                "gauge."
             ),
         ),
         worst_node_stat(
