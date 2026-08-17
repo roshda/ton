@@ -1,0 +1,27 @@
+CMakeLists.txt
+  s_8d888facfadf6a::t_5b2b8be6dd447d 777-787
+crypto/func/analyzer.cpp
+  s_8d888facfadf6a::t_891e8ee0623315 47-50
+crypto/func/test/check-large-tensor.cmake
+  s_8d888facfadf6a::t_ffaef06bf49b32 1-18
+crypto/func/test/large-tensor.fc
+  s_8d888facfadf6a::t_f6d071469d97d5 1-20
+crypto/func/test/max-tensor.fc
+  s_8d888facfadf6a::t_9bccb08c33a446 1-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "b9cf78cf6203382f48400910bfe9fb5078c85502",
+  "prompts": {},
+  "sessions": {
+    "s_8d888facfadf6a": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_007f457d9ffexYoeDLNjokuvOM",
+        "model": "gpt-5.6-terra"
+      },
+      "human_author": "Roshni Dave <rdave@cloudflare.com>"
+    }
+  }
+}
